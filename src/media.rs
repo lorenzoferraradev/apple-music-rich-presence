@@ -120,7 +120,7 @@ pub struct SmtcReader {
 
 impl SmtcReader {
     pub fn new() -> Result<Self, MediaError> {
-        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
         Ok(Self { manager })
     }
 
@@ -138,7 +138,7 @@ impl SmtcReader {
             return Ok(None);
         };
 
-        let props = session.TryGetMediaPropertiesAsync()?.join()?;
+        let props = session.TryGetMediaPropertiesAsync()?.get()?;
         let title = props.Title()?.to_string().trim().to_string();
         if title.is_empty() {
             return Ok(None);
