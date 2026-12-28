@@ -28,7 +28,7 @@ A lightweight Windows desktop application, written in **Rust**, that displays a 
 
 ## Roadmap
 
-- [ ] Set up the base Rust project (`Cargo.toml`, `src/main.rs`) and verify the first build
+- [x] Set up the base Rust project (`Cargo.toml`, `src/main.rs`) and verify the first build
 - [ ] Read the Apple Music session via Windows SMTC (title, artist, album, playback state, and timeline)
 - [ ] Fetch metadata, artwork, and links via the iTunes Search API with local caching
 - [ ] Integrate Discord Rich Presence over IPC (`ActivityType::Listening`, progress bar, and button)
