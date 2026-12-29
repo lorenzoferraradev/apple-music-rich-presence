@@ -131,6 +131,16 @@ impl MetadataCache {
         self.save()
     }
 
+    /// Clears all cached entries in memory and removes the cache file on disk.
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.entries.clear();
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     fn save(&self) -> io::Result<()> {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
@@ -275,5 +285,27 @@ mod tests {
         assert_eq!(cache.get("Missing Song", "Artist", ""), None);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clears_entries_and_removes_cache_file() {
+        let path = unique_temp_cache_path("clear");
+        let mut cache = MetadataCache::load(path.clone());
+        cache
+            .insert(
+                "Get Lucky",
+                "Daft Punk",
+                "Random Access Memories",
+                Some(sample_metadata()),
+            )
+            .unwrap();
+        assert!(path.exists());
+
+        cache.clear().unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            cache.get("Get Lucky", "Daft Punk", "Random Access Memories"),
+            None
+        );
     }
 }

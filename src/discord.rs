@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -16,8 +15,8 @@ const MAX_DISCORD_TEXT_LEN: usize = 128;
 const BUTTON_LABEL: &str = "Listen on Apple Music";
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
-const RATE_LIMIT_MAX_UPDATES: usize = 1;
-const RATE_LIMIT_WINDOW_SECS: i64 = 16;
+pub const PRESENCE_DEBOUNCE_MS: u64 = 2_000;
+pub const PRESENCE_COOLDOWN_MS: u64 = 16_000;
 
 /// Structured acknowledgement returned by Discord's local IPC pipe.
 #[derive(Debug, Clone)]
@@ -66,44 +65,113 @@ impl PresencePayload {
     }
 }
 
-struct RateLimiter {
-    max_updates: usize,
-    window_secs: i64,
-    recent_unix_secs: VecDeque<i64>,
+fn desired_equivalent(a: &Option<PresencePayload>, b: &Option<PresencePayload>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(p1), Some(p2)) => p1.is_equivalent(p2),
+        _ => false,
+    }
 }
 
-impl RateLimiter {
-    fn new(max_updates: usize, window_secs: i64) -> Self {
+/// Decision returned by [`PresenceScheduler::poll_ready`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchedulerDecision<'a> {
+    Idle,
+    Wait {
+        target: &'a Option<PresencePayload>,
+        remaining_ms: u64,
+        waiting_for_debounce: bool,
+    },
+    Ready(&'a Option<PresencePayload>),
+}
+
+/// Combines a 2-second trailing debounce with Discord's 16-second global cooldown.
+///
+/// Rapid track skips reset the debounce timer so intermediate tracks are skipped completely,
+/// while the cooldown prevents Discord Desktop from silently dropping `SET_ACTIVITY` updates.
+pub struct PresenceScheduler {
+    debounce_ms: u64,
+    cooldown_ms: u64,
+    last_sent: Option<PresencePayload>,
+    last_sent_at_ms: Option<u64>,
+    pending_desired: Option<Option<PresencePayload>>,
+    pending_since_ms: Option<u64>,
+}
+
+impl PresenceScheduler {
+    pub fn new() -> Self {
+        Self::with_timings(PRESENCE_DEBOUNCE_MS, PRESENCE_COOLDOWN_MS)
+    }
+
+    pub fn with_timings(debounce_ms: u64, cooldown_ms: u64) -> Self {
         Self {
-            max_updates,
-            window_secs,
-            recent_unix_secs: VecDeque::new(),
+            debounce_ms,
+            cooldown_ms,
+            last_sent: None,
+            last_sent_at_ms: None,
+            pending_desired: None,
+            pending_since_ms: None,
         }
     }
 
-    fn prune(&mut self, now_unix_secs: i64) {
-        while let Some(&oldest) = self.recent_unix_secs.front() {
-            if now_unix_secs.saturating_sub(oldest) >= self.window_secs {
-                self.recent_unix_secs.pop_front();
-            } else {
-                break;
+    pub fn observe(&mut self, desired: Option<PresencePayload>, now_ms: u64, force_resync: bool) {
+        if !force_resync && desired_equivalent(&desired, &self.last_sent) {
+            self.pending_desired = None;
+            self.pending_since_ms = None;
+            return;
+        }
+
+        if let Some(prev_pending) = &self.pending_desired
+            && desired_equivalent(&desired, prev_pending)
+        {
+            // Keep the existing debounce timer running while refreshing the latest payload snapshot.
+            self.pending_desired = Some(desired);
+            return;
+        }
+
+        self.pending_desired = Some(desired);
+        self.pending_since_ms = Some(now_ms);
+    }
+
+    pub fn poll_ready(&self, now_ms: u64) -> SchedulerDecision<'_> {
+        let (Some(target), Some(changed_at)) = (&self.pending_desired, self.pending_since_ms)
+        else {
+            return SchedulerDecision::Idle;
+        };
+
+        let debounce_ready_at = changed_at.saturating_add(self.debounce_ms);
+        let cooldown_ready_at = self
+            .last_sent_at_ms
+            .map(|t| t.saturating_add(self.cooldown_ms))
+            .unwrap_or(0);
+        let ready_at = debounce_ready_at.max(cooldown_ready_at);
+
+        if now_ms >= ready_at {
+            SchedulerDecision::Ready(target)
+        } else {
+            SchedulerDecision::Wait {
+                target,
+                remaining_ms: ready_at - now_ms,
+                waiting_for_debounce: debounce_ready_at >= cooldown_ready_at,
             }
         }
     }
 
-    fn remaining_wait_secs(&mut self, now_unix_secs: i64) -> Option<i64> {
-        self.prune(now_unix_secs);
-        if self.recent_unix_secs.len() < self.max_updates {
-            return None;
-        }
-        let oldest = self.recent_unix_secs.front().copied()?;
-        let elapsed = now_unix_secs.saturating_sub(oldest);
-        Some((self.window_secs - elapsed).max(1))
+    pub fn mark_sent(&mut self, sent: Option<PresencePayload>, now_ms: u64) {
+        self.last_sent = sent;
+        self.last_sent_at_ms = Some(now_ms);
+        self.pending_desired = None;
+        self.pending_since_ms = None;
     }
 
-    fn record(&mut self, now_unix_secs: i64) {
-        self.prune(now_unix_secs);
-        self.recent_unix_secs.push_back(now_unix_secs);
+    pub fn mark_cleared_without_ipc(&mut self) {
+        self.last_sent = None;
+        self.pending_desired = None;
+        self.pending_since_ms = None;
+    }
+
+    pub fn reset_sent_state(&mut self) {
+        self.last_sent = None;
     }
 }
 
@@ -196,7 +264,6 @@ pub struct DiscordPresence {
     connected: bool,
     has_active_presence: bool,
     last_send_unix_secs: Option<i64>,
-    rate_limiter: RateLimiter,
 }
 
 impl DiscordPresence {
@@ -207,7 +274,6 @@ impl DiscordPresence {
             connected: false,
             has_active_presence: false,
             last_send_unix_secs: None,
-            rate_limiter: RateLimiter::new(RATE_LIMIT_MAX_UPDATES, RATE_LIMIT_WINDOW_SECS),
         }
     }
 
@@ -222,10 +288,6 @@ impl DiscordPresence {
     pub fn seconds_since_last_send(&self, now_unix_secs: i64) -> Option<i64> {
         self.last_send_unix_secs
             .map(|last| now_unix_secs.saturating_sub(last))
-    }
-
-    pub fn rate_limit_remaining_secs(&mut self, now_unix_secs: i64) -> Option<i64> {
-        self.rate_limiter.remaining_wait_secs(now_unix_secs)
     }
 
     pub fn try_connect(&mut self) -> Result<(), DiscordError> {
@@ -259,7 +321,6 @@ impl DiscordPresence {
 
         let now = now_unix_secs();
         self.last_send_unix_secs = Some(now);
-        self.rate_limiter.record(now);
         self.has_active_presence = true;
         Ok(reply)
     }
@@ -286,12 +347,7 @@ impl DiscordPresence {
         self.last_send_unix_secs = Some(now);
         self.has_active_presence = false;
         match clear_result {
-            Ok(reply) => {
-                if reply.is_some() {
-                    self.rate_limiter.record(now);
-                }
-                Ok(reply)
-            }
+            Ok(reply) => Ok(reply),
             Err(err) => {
                 self.reset_connection();
                 Err(err)
@@ -582,38 +638,115 @@ mod tests {
         assert!(!p1.is_equivalent(&p3));
     }
 
-    #[test]
-    fn rate_limiter_enforces_window_and_recovers() {
-        let mut limiter = RateLimiter::new(4, 20);
-        assert!(limiter.remaining_wait_secs(100).is_none());
-        limiter.record(100);
-        limiter.record(102);
-        limiter.record(104);
-        assert!(limiter.remaining_wait_secs(106).is_none());
-        limiter.record(106);
-
-        assert!(limiter.remaining_wait_secs(110).is_some());
-        assert!(limiter.remaining_wait_secs(120).is_none());
+    fn named_payload(title: &str) -> PresencePayload {
+        PresencePayload {
+            details: title.to_string(),
+            state: "Artist".to_string(),
+            large_image: None,
+            large_text: Some("Album".to_string()),
+            timestamps: Some((1_000, 1_180)),
+            button: None,
+        }
     }
 
     #[test]
-    fn rate_limiter_reports_wait_time_when_full() {
-        let mut limiter = RateLimiter::new(2, 20);
-        assert_eq!(limiter.remaining_wait_secs(100), None);
-        limiter.record(100);
-        limiter.record(105);
-        assert_eq!(limiter.remaining_wait_secs(108), Some(12));
-        assert_eq!(limiter.remaining_wait_secs(120), None);
+    fn scheduler_waits_2s_debounce_before_first_send() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+
+        sched.observe(song1.clone(), 0, false);
+        assert!(matches!(
+            sched.poll_ready(1_500),
+            SchedulerDecision::Wait {
+                remaining_ms: 500,
+                waiting_for_debounce: true,
+                ..
+            }
+        ));
+        assert_eq!(sched.poll_ready(2_000), SchedulerDecision::Ready(&song1));
     }
 
     #[test]
-    fn rate_limiter_enforces_discord_16s_cooldown() {
-        let mut limiter = RateLimiter::new(RATE_LIMIT_MAX_UPDATES, RATE_LIMIT_WINDOW_SECS);
-        assert_eq!(limiter.remaining_wait_secs(100), None);
-        limiter.record(100);
-        assert_eq!(limiter.remaining_wait_secs(106), Some(10));
-        assert_eq!(limiter.remaining_wait_secs(115), Some(1));
-        assert_eq!(limiter.remaining_wait_secs(116), None);
+    fn scheduler_resets_2s_debounce_and_skips_intermediate_song() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+        let song2 = Some(named_payload("Song 2"));
+        let song3 = Some(named_payload("Song 3"));
+
+        // Song 1 was sent long ago, so global cooldown is already free.
+        sched.mark_sent(song1, 0);
+
+        sched.observe(song2, 60_000, false);
+        assert!(matches!(
+            sched.poll_ready(61_000),
+            SchedulerDecision::Wait {
+                remaining_ms: 1_000,
+                waiting_for_debounce: true,
+                ..
+            }
+        ));
+
+        // User skips to Song 3 before the 2s debounce expires -> timer resets, Song 2 skipped.
+        sched.observe(song3.clone(), 61_000, false);
+        assert!(matches!(
+            sched.poll_ready(62_500),
+            SchedulerDecision::Wait {
+                remaining_ms: 500,
+                waiting_for_debounce: true,
+                ..
+            }
+        ));
+        assert_eq!(sched.poll_ready(63_000), SchedulerDecision::Ready(&song3));
+    }
+
+    #[test]
+    fn scheduler_respects_max_of_16s_cooldown_and_2s_debounce() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+        let song2 = Some(named_payload("Song 2"));
+
+        // Case A: change at +10s -> debounce ends at +12s, cooldown ends at +16s -> ready at +16s.
+        sched.mark_sent(song1.clone(), 0);
+        sched.observe(song2.clone(), 10_000, false);
+        assert!(matches!(
+            sched.poll_ready(12_000),
+            SchedulerDecision::Wait {
+                remaining_ms: 4_000,
+                waiting_for_debounce: false,
+                ..
+            }
+        ));
+        assert_eq!(sched.poll_ready(16_000), SchedulerDecision::Ready(&song2));
+
+        // Case B: change at +15s -> cooldown ends at +16s, debounce ends at +17s -> ready at +17s.
+        sched.mark_sent(song1, 0);
+        sched.observe(song2.clone(), 15_000, false);
+        assert!(matches!(
+            sched.poll_ready(16_000),
+            SchedulerDecision::Wait {
+                remaining_ms: 1_000,
+                waiting_for_debounce: true,
+                ..
+            }
+        ));
+        assert_eq!(sched.poll_ready(17_000), SchedulerDecision::Ready(&song2));
+    }
+
+    #[test]
+    fn scheduler_cancels_pending_change_if_reverted_within_debounce() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+
+        sched.mark_sent(song1.clone(), 0);
+        // Brief pause at t=30s...
+        sched.observe(None, 30_000, false);
+        assert!(matches!(
+            sched.poll_ready(31_000),
+            SchedulerDecision::Wait { .. }
+        ));
+        // ...resumed at t=31s before the 2s debounce expires -> cancelled cleanly.
+        sched.observe(song1, 31_000, false);
+        assert_eq!(sched.poll_ready(35_000), SchedulerDecision::Idle);
     }
 
     #[test]

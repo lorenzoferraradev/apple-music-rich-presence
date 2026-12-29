@@ -32,4 +32,4 @@ A lightweight Windows desktop application, written in **Rust**, that displays a 
 - [x] Read the Apple Music session via Windows SMTC (title, artist, album, playback state, and timeline)
 - [x] Fetch metadata, artwork, and links via the iTunes Search API with local caching
 - [x] Integrate Discord Rich Presence over IPC (`ActivityType::Listening`, progress bar, and button)
-- [ ] Add the Windows System Tray, configuration management, and optional auto-start
+- [x] Add the Windows System Tray, configuration management, and optional auto-start
