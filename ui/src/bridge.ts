@@ -1,5 +1,6 @@
 export type ThemeMode = "dark" | "light";
 export type DisplayStyle = "app_name" | "artist" | "track";
+export type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
 export interface UserSettings {
   enabled: boolean;
@@ -56,7 +57,11 @@ export type UiAction =
   | { action: "set_discord_app_id"; app_id: string | null }
   | { action: "open_cache_folder" }
   | { action: "clear_cache" }
-  | { action: "open_external_url"; url: string };
+  | { action: "open_external_url"; url: string }
+  | { action: "window_drag" }
+  | { action: "window_minimize" }
+  | { action: "window_close" }
+  | { action: "window_resize"; direction: ResizeDirection };
 
 export interface BridgeResponse {
   ok: boolean;

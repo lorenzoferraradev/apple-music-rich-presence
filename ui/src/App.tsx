@@ -1,10 +1,11 @@
 import { Button, Chip, Separator, Surface, Switch } from "@heroui/react";
-import { Disc3, Moon, Music2, ScrollText, Settings2, Sun } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Disc3, Minus, Moon, Music2, ScrollText, Settings2, Sun, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   sendBridgeAction,
   subscribeBridge,
   type DisplayStyle,
+  type ResizeDirection,
   type ThemeMode,
   type UiSnapshot,
 } from "./bridge";
@@ -153,124 +154,192 @@ export default function App() {
     { id: "cache-logs", label: "Cache & Logs", icon: ScrollText },
   ];
 
+  const startResize = (direction: ResizeDirection) => (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    sendBridgeAction({ action: "window_resize", direction });
+  };
+
+  const handleTitlebarDrag = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    sendBridgeAction({ action: "window_drag" });
+  };
+
   return (
-    <div className="grid h-screen grid-cols-[232px_1fr] bg-background text-foreground">
-      {/* Sidebar */}
-      <aside className="flex flex-col gap-4 border-r border-border bg-surface-secondary px-3.5 py-4">
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2.5">
-            <div className="flex size-8.5 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground shadow-sm">
-              <Music2 className="size-4.5" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-[13px] font-bold leading-tight text-foreground">
-                Apple Music RPC
-              </div>
-              <div className="text-[11px] text-muted">
-                v{snapshot?.app_version || "0.1.0"}
-              </div>
-            </div>
+    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+      {/* Custom Frameless Titlebar */}
+      <header className="relative flex h-10 shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-3 select-none">
+        {/* Top resize handles (left/right/bottom are handled natively by Win32) */}
+        <div
+          aria-hidden="true"
+          className="absolute top-0 left-0 z-20 h-2 w-2 cursor-nw-resize"
+          onMouseDown={startResize("nw")}
+        />
+        <div
+          aria-hidden="true"
+          className="absolute top-0 right-2 left-2 z-20 h-1.5 cursor-n-resize"
+          onMouseDown={startResize("n")}
+        />
+        <div
+          aria-hidden="true"
+          className="absolute top-0 right-0 z-20 h-2 w-2 cursor-ne-resize"
+          onMouseDown={startResize("ne")}
+        />
+
+        {/* Draggable brand/title region */}
+        <div
+          className="flex h-full min-w-0 flex-1 items-center gap-2.5 pr-3"
+          onMouseDown={handleTitlebarDrag}
+        >
+          <div className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground shadow-sm">
+            <Music2 className="size-3.5" />
           </div>
+          <span className="truncate text-xs font-bold tracking-tight text-foreground">
+            Apple Music Rich Presence
+          </span>
+          <span className="text-[11px] font-medium text-muted">
+            v{snapshot?.app_version || "0.1.0"}
+          </span>
+        </div>
+
+        {/* HeroUI v3 Window Controls (Minimize + Close, no Maximize) */}
+        <div
+          className="relative z-10 flex items-center gap-1.5"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
           <Button
             isIconOnly
-            aria-label="Toggle dark or light theme"
+            aria-label="Minimize window"
+            className="h-7 w-7 min-w-7 rounded-lg text-muted hover:text-foreground"
             size="sm"
-            variant="tertiary"
-            onPress={() => handleSetTheme(localTheme === "dark" ? "light" : "dark")}
+            variant="ghost"
+            onPress={() => sendBridgeAction({ action: "window_minimize" })}
           >
-            {localTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            <Minus className="size-3.5" />
+          </Button>
+          <Button
+            isIconOnly
+            aria-label="Close dashboard"
+            className="h-7 w-7 min-w-7 rounded-lg"
+            size="sm"
+            variant="danger-soft"
+            onPress={() => sendBridgeAction({ action: "window_close" })}
+          >
+            <X className="size-3.5" />
           </Button>
         </div>
+      </header>
 
-        <nav className="flex flex-1 flex-col gap-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeView === item.id;
-            return (
-              <Button
-                key={item.id}
-                className={`justify-start gap-2.5 font-semibold ${
-                  isActive ? "bg-accent-soft text-accent" : "text-muted hover:text-foreground"
-                }`}
-                fullWidth
-                size="sm"
-                variant="ghost"
-                onPress={() => setActiveView(item.id)}
-              >
-                <Icon className="size-4" />
-                {item.label}
-              </Button>
-            );
-          })}
-        </nav>
-
-        <div className="flex flex-col gap-3">
-          <Separator />
-          <div className="flex flex-col gap-2 px-1">
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Apple Music</span>
-              <Chip color={amColor} size="sm" variant="soft">
-                <Chip.Label className="text-[10px] font-semibold">{amStatus}</Chip.Label>
-              </Chip>
-            </div>
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Discord</span>
-              <Chip color={dcColor} size="sm" variant="soft">
-                <Chip.Label className="text-[10px] font-semibold">{dcStatus}</Chip.Label>
-              </Chip>
-            </div>
+      <div className="grid min-h-0 flex-1 grid-cols-[232px_1fr]">
+        {/* Sidebar */}
+        <aside className="flex flex-col gap-4 border-r border-border bg-surface-secondary px-3.5 py-4">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-[11px] font-bold tracking-wider text-muted uppercase">
+              Navigation
+            </span>
+            <Button
+              isIconOnly
+              aria-label="Toggle dark or light theme"
+              size="sm"
+              variant="tertiary"
+              onPress={() => handleSetTheme(localTheme === "dark" ? "light" : "dark")}
+            >
+              {localTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </Button>
           </div>
 
-          <Surface
-            className="flex items-center justify-between rounded-xl border border-border px-3 py-2.5"
-            variant="default"
-          >
-            <span className="text-xs font-semibold text-foreground">Rich Presence</span>
-            <Switch
-              aria-label="Enable Rich Presence"
-              isSelected={enabled}
-              size="sm"
-              onChange={handleSetEnabled}
-            >
-              <Switch.Control>
-                <Switch.Thumb />
-              </Switch.Control>
-            </Switch>
-          </Surface>
-        </div>
-      </aside>
+          <nav className="flex flex-1 flex-col gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <Button
+                  key={item.id}
+                  className={`justify-start gap-2.5 font-semibold ${
+                    isActive ? "bg-accent-soft text-accent" : "text-muted hover:text-foreground"
+                  }`}
+                  fullWidth
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setActiveView(item.id)}
+                >
+                  <Icon className="size-4" />
+                  {item.label}
+                </Button>
+              );
+            })}
+          </nav>
 
-      {/* Main Content */}
-      <main className="app-scroll overflow-y-auto px-6 py-5">
-        {activeView === "now-playing" ? (
-          <NowPlayingView
-            nowSecs={nowSecs}
-            snapshot={snapshot}
-            onOpenExternalUrl={(url) => sendBridgeAction({ action: "open_external_url", url })}
-          />
-        ) : activeView === "settings" ? (
-          <SettingsView
-            snapshot={snapshot}
-            onSetAutostart={handleSetAutostart}
-            onSetDebounceSecs={handleSetDebounceSecs}
-            onSetDiscordAppId={handleSetDiscordAppId}
-            onSetDisplayStyle={handleSetDisplayStyle}
-            onSetEnabled={handleSetEnabled}
-            onSetShowButton={handleSetShowButton}
-            onSetTheme={handleSetTheme}
-          />
-        ) : (
-          <CacheLogsView
-            snapshot={snapshot}
-            onClearCache={() => {
-              sendBridgeAction({ action: "clear_cache" });
-              showToast("Metadata cache cleared");
-            }}
-            onCopyLogs={handleCopyLogs}
-            onOpenCacheFolder={() => sendBridgeAction({ action: "open_cache_folder" })}
-          />
-        )}
-      </main>
+          <div className="flex flex-col gap-3">
+            <Separator />
+            <div className="flex flex-col gap-2 px-1">
+              <div className="flex items-center justify-between text-xs text-muted">
+                <span>Apple Music</span>
+                <Chip color={amColor} size="sm" variant="soft">
+                  <Chip.Label className="text-[10px] font-semibold">{amStatus}</Chip.Label>
+                </Chip>
+              </div>
+              <div className="flex items-center justify-between text-xs text-muted">
+                <span>Discord</span>
+                <Chip color={dcColor} size="sm" variant="soft">
+                  <Chip.Label className="text-[10px] font-semibold">{dcStatus}</Chip.Label>
+                </Chip>
+              </div>
+            </div>
+
+            <Surface
+              className="flex items-center justify-between rounded-xl border border-border px-3 py-2.5"
+              variant="default"
+            >
+              <span className="text-xs font-semibold text-foreground">Rich Presence</span>
+              <Switch
+                aria-label="Enable Rich Presence"
+                isSelected={enabled}
+                size="sm"
+                onChange={handleSetEnabled}
+              >
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+              </Switch>
+            </Surface>
+          </div>
+        </aside>
+
+        {/* Main Content */}
+        <main className="app-scroll overflow-y-auto px-6 py-5">
+          {activeView === "now-playing" ? (
+            <NowPlayingView
+              nowSecs={nowSecs}
+              snapshot={snapshot}
+              onOpenExternalUrl={(url) => sendBridgeAction({ action: "open_external_url", url })}
+            />
+          ) : activeView === "settings" ? (
+            <SettingsView
+              snapshot={snapshot}
+              onSetAutostart={handleSetAutostart}
+              onSetDebounceSecs={handleSetDebounceSecs}
+              onSetDiscordAppId={handleSetDiscordAppId}
+              onSetDisplayStyle={handleSetDisplayStyle}
+              onSetEnabled={handleSetEnabled}
+              onSetShowButton={handleSetShowButton}
+              onSetTheme={handleSetTheme}
+            />
+          ) : (
+            <CacheLogsView
+              snapshot={snapshot}
+              onClearCache={() => {
+                sendBridgeAction({ action: "clear_cache" });
+                showToast("Metadata cache cleared");
+              }}
+              onCopyLogs={handleCopyLogs}
+              onOpenCacheFolder={() => sendBridgeAction({ action: "open_cache_folder" })}
+            />
+          )}
+        </main>
+      </div>
 
       {/* Toast Notification */}
       {toast ? (
