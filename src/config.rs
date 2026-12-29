@@ -5,11 +5,139 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 const DISCORD_APP_ID_KEY: &str = "DISCORD_APP_ID";
 const ENV_FILE_NAME: &str = ".env";
+const SETTINGS_FILE_NAME: &str = "config.toml";
+const MIN_DEBOUNCE_SECS: u64 = 0;
+const MAX_DEBOUNCE_SECS: u64 = 10;
 
-/// Default public Discord Application ID (can be overridden via env var or `.env`).
+/// Default public Discord Application ID (can be overridden via env var, `.env`, or GUI).
 pub const DEFAULT_DISCORD_APP_ID: &str = "1587235439662866577";
+
+/// Theme palette for the on-demand WebView2 GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+/// Controls which field Discord highlights in the member list status text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayStyle {
+    AppName,
+    Artist,
+    Track,
+}
+
+/// Persistent user preferences stored in `%APPDATA%\apple-music-rich-presence\config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserSettings {
+    pub enabled: bool,
+    pub theme: ThemeMode,
+    pub display_style: DisplayStyle,
+    pub show_button: bool,
+    pub debounce_secs: u64,
+    pub discord_app_id: Option<String>,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            theme: ThemeMode::Dark,
+            display_style: DisplayStyle::AppName,
+            show_button: true,
+            debounce_secs: 2,
+            discord_app_id: None,
+        }
+    }
+}
+
+impl UserSettings {
+    pub fn default_path() -> PathBuf {
+        if let Some(app_data) = env::var_os("APPDATA") {
+            PathBuf::from(app_data)
+                .join("apple-music-rich-presence")
+                .join(SETTINGS_FILE_NAME)
+        } else {
+            PathBuf::from(".cache").join(SETTINGS_FILE_NAME)
+        }
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::default_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(raw) => match toml::from_str::<UserSettings>(&raw) {
+                Ok(mut settings) => {
+                    settings.normalize();
+                    settings
+                }
+                Err(err) => {
+                    eprintln!(
+                        "Warning: failed to parse user settings `{}`: {err}",
+                        path.display()
+                    );
+                    Self::default()
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(err) => {
+                eprintln!(
+                    "Warning: failed to read user settings `{}`: {err}",
+                    path.display()
+                );
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        self.save_to(&Self::default_path())
+    }
+
+    pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        self.normalize();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        let content = toml::to_string_pretty(self)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let tmp_path = path.with_extension("toml.tmp");
+        fs::write(&tmp_path, content)?;
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&tmp_path, path)
+    }
+
+    pub fn effective_discord_app_id(&self, fallback: &str) -> String {
+        self.discord_app_id
+            .as_deref()
+            .and_then(|raw| validate_app_id(raw).ok())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    fn normalize(&mut self) {
+        self.debounce_secs = self.debounce_secs.clamp(MIN_DEBOUNCE_SECS, MAX_DEBOUNCE_SECS);
+        if let Some(raw) = self.discord_app_id.take() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && validate_app_id(trimmed).is_ok() {
+                self.discord_app_id = Some(trimmed.to_string());
+            }
+        }
+    }
+}
 
 /// Application configuration loaded from environment variables, `.env`, or built-in default.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +283,7 @@ fn parse_env_value(content: &str, key: &str) -> Option<String> {
     None
 }
 
-fn validate_app_id(raw: &str) -> Result<String, ConfigError> {
+pub fn validate_app_id(raw: &str) -> Result<String, ConfigError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
         return Err(ConfigError::InvalidDiscordAppId(trimmed.to_string()));
@@ -226,5 +354,46 @@ mod tests {
 
         let _ = fs::remove_file(second);
         let _ = fs::remove_file(third);
+    }
+
+    #[test]
+    fn persists_and_reloads_user_settings_toml() {
+        let path = unique_temp_path("settings").with_extension("toml");
+        let mut settings = UserSettings {
+            enabled: false,
+            theme: ThemeMode::Light,
+            display_style: DisplayStyle::Artist,
+            show_button: false,
+            debounce_secs: 4,
+            discord_app_id: Some("123456789012345678".to_string()),
+        };
+
+        settings.save_to(&path).unwrap();
+        let loaded = UserSettings::load_from(&path);
+        assert_eq!(loaded, settings);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn clamps_debounce_and_resolves_effective_app_id() {
+        let mut settings = UserSettings {
+            debounce_secs: 99,
+            discord_app_id: Some("invalid".to_string()),
+            ..UserSettings::default()
+        };
+        settings.normalize();
+        assert_eq!(settings.debounce_secs, MAX_DEBOUNCE_SECS);
+        assert_eq!(settings.discord_app_id, None);
+        assert_eq!(
+            settings.effective_discord_app_id(DEFAULT_DISCORD_APP_ID),
+            DEFAULT_DISCORD_APP_ID
+        );
+
+        settings.discord_app_id = Some("987654321098765432".to_string());
+        assert_eq!(
+            settings.effective_discord_app_id(DEFAULT_DISCORD_APP_ID),
+            "987654321098765432"
+        );
     }
 }

@@ -9,6 +9,7 @@ use discord_rich_presence::{
 use serde_json::{Value, json};
 
 use crate::cache::TrackMetadata;
+use crate::config::DisplayStyle;
 use crate::media::{PlaybackStatus, TimelineInfo, TrackInfo};
 
 const MAX_DISCORD_TEXT_LEN: usize = 128;
@@ -40,6 +41,7 @@ pub struct PresencePayload {
     pub timestamps: Option<(i64, i64)>,
     /// `(label, url)` for Discord's clickable button.
     pub button: Option<(String, String)>,
+    pub display_style: DisplayStyle,
 }
 
 impl PresencePayload {
@@ -50,6 +52,7 @@ impl PresencePayload {
             || self.large_image != other.large_image
             || self.large_text != other.large_text
             || self.button != other.button
+            || self.display_style != other.display_style
         {
             return false;
         }
@@ -173,6 +176,10 @@ impl PresenceScheduler {
     pub fn reset_sent_state(&mut self) {
         self.last_sent = None;
     }
+
+    pub fn set_debounce_ms(&mut self, debounce_ms: u64) {
+        self.debounce_ms = debounce_ms;
+    }
 }
 
 fn now_unix_secs() -> i64 {
@@ -285,6 +292,14 @@ impl DiscordPresence {
         self.has_active_presence
     }
 
+    pub fn set_app_id(&mut self, app_id: String) {
+        if self.app_id != app_id {
+            self.reset_connection();
+            self.has_active_presence = false;
+            self.app_id = app_id;
+        }
+    }
+
     pub fn seconds_since_last_send(&self, now_unix_secs: i64) -> Option<i64> {
         self.last_send_unix_secs
             .map(|last| now_unix_secs.saturating_sub(last))
@@ -361,10 +376,16 @@ impl DiscordPresence {
             .as_mut()
             .ok_or_else(|| DiscordError::Ipc("not connected".to_string()))?;
 
+        let display_type = match payload.display_style {
+            DisplayStyle::AppName => StatusDisplayType::Name,
+            DisplayStyle::Artist => StatusDisplayType::State,
+            DisplayStyle::Track => StatusDisplayType::Details,
+        };
+
         let mut activity = Activity::new()
             .name("Apple Music")
             .activity_type(ActivityType::Listening)
-            .status_display_type(StatusDisplayType::Name)
+            .status_display_type(display_type)
             .details(&payload.details)
             .state(&payload.state);
 
@@ -489,6 +510,8 @@ pub fn build_presence_payload(
     metadata: Option<&TrackMetadata>,
     fallback_start_unix_secs: i64,
     now_unix_secs: i64,
+    display_style: DisplayStyle,
+    show_button: bool,
 ) -> Option<PresencePayload> {
     if track.status != PlaybackStatus::Playing {
         return None;
@@ -512,9 +535,13 @@ pub fn build_presence_payload(
         now_unix_secs,
     );
 
-    let button = metadata
-        .and_then(|m| m.track_url.as_ref())
-        .map(|url| (BUTTON_LABEL.to_string(), url.clone()));
+    let button = if show_button {
+        metadata
+            .and_then(|m| m.track_url.as_ref())
+            .map(|url| (BUTTON_LABEL.to_string(), url.clone()))
+    } else {
+        None
+    };
 
     Some(PresencePayload {
         details,
@@ -523,6 +550,7 @@ pub fn build_presence_payload(
         large_text,
         timestamps,
         button,
+        display_style,
     })
 }
 
@@ -558,7 +586,15 @@ mod tests {
         let track = sample_track(PlaybackStatus::Playing, None);
         let meta = sample_metadata();
 
-        let payload = build_presence_payload(&track, Some(&meta), 1_000, 1_010).unwrap();
+        let payload = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
         assert_eq!(payload.details, "GIOVANE K");
         assert_eq!(payload.state, "Visino Bianco");
         assert_eq!(
@@ -574,21 +610,59 @@ mod tests {
                 "https://music.apple.com/us/album/giovane-k/1886101191".to_string()
             ))
         );
+        assert_eq!(payload.display_style, DisplayStyle::AppName);
+    }
+
+    #[test]
+    fn omits_button_when_disabled_and_tracks_display_style() {
+        let track = sample_track(PlaybackStatus::Playing, None);
+        let meta = sample_metadata();
+
+        let p_app = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            false,
+        )
+        .unwrap();
+        let p_artist = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::Artist,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(p_app.button, None);
+        assert!(!p_app.is_equivalent(&p_artist));
     }
 
     #[test]
     fn returns_none_when_track_is_paused_or_stopped() {
         let meta = sample_metadata();
         assert!(
-            build_presence_payload(&sample_track(PlaybackStatus::Paused, None), Some(&meta), 0, 10)
-                .is_none()
+            build_presence_payload(
+                &sample_track(PlaybackStatus::Paused, None),
+                Some(&meta),
+                0,
+                10,
+                DisplayStyle::AppName,
+                true,
+            )
+            .is_none()
         );
         assert!(
             build_presence_payload(
                 &sample_track(PlaybackStatus::Stopped, None),
                 Some(&meta),
                 0,
-                10
+                10,
+                DisplayStyle::AppName,
+                true,
             )
             .is_none()
         );
@@ -630,9 +704,33 @@ mod tests {
         let track = sample_track(PlaybackStatus::Playing, None);
         let meta = sample_metadata();
 
-        let p1 = build_presence_payload(&track, Some(&meta), 1_000, 1_010).unwrap();
-        let p2 = build_presence_payload(&track, Some(&meta), 1_002, 1_012).unwrap();
-        let p3 = build_presence_payload(&track, Some(&meta), 1_010, 1_020).unwrap();
+        let p1 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
+        let p2 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_002,
+            1_012,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
+        let p3 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_010,
+            1_020,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
 
         assert!(p1.is_equivalent(&p2));
         assert!(!p1.is_equivalent(&p3));
@@ -646,6 +744,7 @@ mod tests {
             large_text: Some("Album".to_string()),
             timestamps: Some((1_000, 1_180)),
             button: None,
+            display_style: DisplayStyle::AppName,
         }
     }
 
