@@ -154,7 +154,10 @@ fn main() -> ExitCode {
                 if let Some(payload) =
                     build_presence_payload(&track, metadata, track_started_at, now)
                 {
-                    if !discord.is_connected() || last_sent_payload.as_ref() != Some(&payload) {
+                    let changed = !last_sent_payload
+                        .as_ref()
+                        .is_some_and(|prev| prev.is_equivalent(&payload));
+                    if (!discord.is_connected() || changed) && discord.can_send_now(now) {
                         match discord.set_presence(&payload) {
                             Ok(()) => {
                                 println!("  Discord:      Rich Presence updated");
