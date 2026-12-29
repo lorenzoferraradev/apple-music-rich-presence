@@ -94,6 +94,10 @@ impl ItunesClient {
         self.cache.path()
     }
 
+    pub fn clear_cache(&mut self) -> std::io::Result<()> {
+        self.cache.clear()
+    }
+
     /// Looks up high-resolution artwork and an Apple Music link for a track.
     pub fn lookup(
         &mut self,
