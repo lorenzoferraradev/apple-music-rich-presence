@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::env;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -7,11 +8,16 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon as WindowIcon, WindowBuilder};
+use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::instance::SingleInstanceGuard;
 use crate::tray::generate_icon_rgba;
 use crate::ui_bridge::{UiAction, UiBridgeClient};
+
+const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
+const APP_JS: &[u8] = include_bytes!("../../ui/dist/assets/app.js");
+const APP_CSS: &[u8] = include_bytes!("../../ui/dist/assets/app.css");
 
 enum GuiEvent {
     BridgeResponse(String),
@@ -62,17 +68,19 @@ pub fn run_gui() -> Result<(), String> {
 
     let window = WindowBuilder::new()
         .with_title("Apple Music Rich Presence")
-        .with_inner_size(LogicalSize::new(860.0, 580.0))
-        .with_min_inner_size(LogicalSize::new(720.0, 500.0))
+        .with_inner_size(LogicalSize::new(920.0, 620.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
         .with_window_icon(Some(window_icon))
         .build(&event_loop)
         .map_err(|err| format!("failed to create dashboard window: {err}"))?;
 
     let web_context = Box::leak(Box::new(WebContext::new(Some(webview2_data_dir()))));
-    let html = build_html();
 
     let webview = WebViewBuilder::new_with_web_context(web_context)
-        .with_html(html)
+        .with_custom_protocol("amrp".into(), |_webview_id, request| {
+            serve_asset(request.uri().path())
+        })
+        .with_url("http://amrp.localhost/")
         .with_ipc_handler(move |request| {
             let _ = req_tx.send(request.body().clone());
         })
@@ -98,14 +106,32 @@ pub fn run_gui() -> Result<(), String> {
     });
 }
 
-fn build_html() -> String {
-    const HTML_TEMPLATE: &str = include_str!("index.html");
-    const STYLE_CSS: &str = include_str!("style.css");
-    const APP_JS: &str = include_str!("app.js");
+fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
+    let (status, content_type, body): (StatusCode, &str, &'static [u8]) = match path {
+        "/" | "" | "/index.html" => (StatusCode::OK, "text/html; charset=utf-8", INDEX_HTML),
+        "/assets/app.js" => (
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            APP_JS,
+        ),
+        "/assets/app.css" => (StatusCode::OK, "text/css; charset=utf-8", APP_CSS),
+        _ => (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            b"Not Found",
+        ),
+    };
 
-    HTML_TEMPLATE
-        .replace("/*__STYLE__*/", STYLE_CSS)
-        .replace("/*__SCRIPT__*/", APP_JS)
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
+        .body(Cow::Borrowed(body))
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Cow::Borrowed(&b"Internal Server Error"[..]))
+                .expect("fallback response must be valid")
+        })
 }
 
 fn webview2_data_dir() -> PathBuf {
@@ -115,5 +141,40 @@ fn webview2_data_dir() -> PathBuf {
             .join("webview2")
     } else {
         PathBuf::from(".cache").join("webview2")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_asset_returns_embedded_bundle_and_404_for_unknown() {
+        let index = serve_asset("/");
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(
+            index.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert!(!index.body().is_empty());
+
+        let js = serve_asset("/assets/app.js");
+        assert_eq!(js.status(), StatusCode::OK);
+        assert_eq!(
+            js.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert!(!js.body().is_empty());
+
+        let css = serve_asset("/assets/app.css");
+        assert_eq!(css.status(), StatusCode::OK);
+        assert_eq!(
+            css.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/css; charset=utf-8")
+        );
+        assert!(!css.body().is_empty());
+
+        let missing = serve_asset("/missing");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 }
