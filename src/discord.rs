@@ -1,10 +1,13 @@
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{
     DiscordIpc, DiscordIpcClient,
     activity::{Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps},
 };
+use serde_json::{Value, json};
 
 use crate::cache::TrackMetadata;
 use crate::media::{PlaybackStatus, TimelineInfo, TrackInfo};
@@ -12,6 +15,9 @@ use crate::media::{PlaybackStatus, TimelineInfo, TrackInfo};
 const MAX_DISCORD_TEXT_LEN: usize = 128;
 const BUTTON_LABEL: &str = "Listen on Apple Music";
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
+const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
+const RATE_LIMIT_MAX_UPDATES: usize = 4;
+const RATE_LIMIT_WINDOW_SECS: i64 = 20;
 
 /// Normalized Rich Presence payload derived from SMTC playback and iTunes metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +30,112 @@ pub struct PresencePayload {
     pub timestamps: Option<(i64, i64)>,
     /// `(label, url)` for Discord's clickable button.
     pub button: Option<(String, String)>,
+}
+
+impl PresencePayload {
+    /// Returns `true` when two payloads match except for small timestamp rounding jitter.
+    pub fn is_equivalent(&self, other: &PresencePayload) -> bool {
+        if self.details != other.details
+            || self.state != other.state
+            || self.large_image != other.large_image
+            || self.large_text != other.large_text
+            || self.button != other.button
+        {
+            return false;
+        }
+
+        match (self.timestamps, other.timestamps) {
+            (None, None) => true,
+            (Some((s1, e1)), Some((s2, e2))) => {
+                (s1 - s2).abs() <= TIMESTAMP_JITTER_TOLERANCE_SECS
+                    && (e1 - e2).abs() <= TIMESTAMP_JITTER_TOLERANCE_SECS
+            }
+            _ => false,
+        }
+    }
+}
+
+struct RateLimiter {
+    max_updates: usize,
+    window_secs: i64,
+    recent_unix_secs: VecDeque<i64>,
+}
+
+impl RateLimiter {
+    fn new(max_updates: usize, window_secs: i64) -> Self {
+        Self {
+            max_updates,
+            window_secs,
+            recent_unix_secs: VecDeque::new(),
+        }
+    }
+
+    fn prune(&mut self, now_unix_secs: i64) {
+        while let Some(&oldest) = self.recent_unix_secs.front() {
+            if now_unix_secs.saturating_sub(oldest) >= self.window_secs {
+                self.recent_unix_secs.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn can_send(&mut self, now_unix_secs: i64) -> bool {
+        self.prune(now_unix_secs);
+        self.recent_unix_secs.len() < self.max_updates
+    }
+
+    fn record(&mut self, now_unix_secs: i64) {
+        self.prune(now_unix_secs);
+        self.recent_unix_secs.push_back(now_unix_secs);
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn check_ipc_response(op: u32, payload: &Value) -> Result<(), DiscordError> {
+    if op == 2 {
+        return Err(DiscordError::Ipc(
+            "Discord closed the IPC connection".to_string(),
+        ));
+    }
+
+    if payload.get("evt").and_then(Value::as_str) == Some("ERROR") {
+        let message = payload
+            .get("data")
+            .and_then(|d| d.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown RPC error");
+        return Err(DiscordError::Ipc(message.to_string()));
+    }
+
+    Ok(())
+}
+
+/// Drains Discord's acknowledgement frame so Windows' 4 KB Named Pipe buffer never fills up.
+fn recv_ack(client: &mut DiscordIpcClient) -> Result<(), DiscordError> {
+    for _ in 0..4 {
+        let (op, payload) = client
+            .recv()
+            .map_err(|err| DiscordError::Ipc(err.to_string()))?;
+        if op == 3 {
+            // Respond to IPC PING with PONG and keep waiting for the command reply.
+            client
+                .send(json!({}), 4)
+                .map_err(|err| DiscordError::Ipc(err.to_string()))?;
+            continue;
+        }
+        return check_ipc_response(op, &payload);
+    }
+
+    Err(DiscordError::Ipc(
+        "did not receive acknowledgement from Discord IPC".to_string(),
+    ))
 }
 
 #[derive(Debug)]
@@ -47,6 +159,7 @@ pub struct DiscordPresence {
     client: Option<DiscordIpcClient>,
     connected: bool,
     has_active_presence: bool,
+    rate_limiter: RateLimiter,
 }
 
 impl DiscordPresence {
@@ -56,6 +169,7 @@ impl DiscordPresence {
             client: None,
             connected: false,
             has_active_presence: false,
+            rate_limiter: RateLimiter::new(RATE_LIMIT_MAX_UPDATES, RATE_LIMIT_WINDOW_SECS),
         }
     }
 
@@ -65,6 +179,10 @@ impl DiscordPresence {
 
     pub fn has_active_presence(&self) -> bool {
         self.has_active_presence
+    }
+
+    pub fn can_send_now(&mut self, now_unix_secs: i64) -> bool {
+        self.rate_limiter.can_send(now_unix_secs)
     }
 
     pub fn try_connect(&mut self) -> Result<(), DiscordError> {
@@ -93,6 +211,7 @@ impl DiscordPresence {
             self.send_activity(payload)?;
         }
 
+        self.rate_limiter.record(now_unix_secs());
         self.has_active_presence = true;
         Ok(())
     }
@@ -102,16 +221,25 @@ impl DiscordPresence {
             return Ok(());
         }
 
-        if self.connected
-            && let Some(client) = self.client.as_mut()
-            && let Err(err) = client.clear_activity()
-        {
-            self.reset_connection();
-            self.has_active_presence = false;
-            return Err(DiscordError::Ipc(err.to_string()));
-        }
+        let clear_result = if self.connected {
+            if let Some(client) = self.client.as_mut() {
+                client
+                    .clear_activity()
+                    .map_err(|err| DiscordError::Ipc(err.to_string()))
+                    .and_then(|()| recv_ack(client))
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
 
         self.has_active_presence = false;
+        if let Err(err) = clear_result {
+            self.reset_connection();
+            return Err(err);
+        }
+
         Ok(())
     }
 
@@ -159,7 +287,9 @@ impl DiscordPresence {
 
         client
             .set_activity(activity)
-            .map_err(|err| DiscordError::Ipc(err.to_string()))
+            .map_err(|err| DiscordError::Ipc(err.to_string()))?;
+
+        recv_ack(client)
     }
 
     fn reset_connection(&mut self) {
@@ -213,12 +343,18 @@ pub fn compute_timestamps(
     if let Some(tl) = timeline
         && tl.duration_secs > 0
     {
-        let extra_elapsed = tl
-            .last_updated_unix_secs
-            .map(|ts| now_unix_secs.saturating_sub(ts).max(0) as u64)
-            .unwrap_or(0);
-        let effective_pos = tl.position_secs.saturating_add(extra_elapsed).min(tl.duration_secs);
-        let start = now_unix_secs - (effective_pos as i64);
+        let start = if let Some(ts) = tl.last_updated_unix_secs {
+            let elapsed = tl
+                .position_secs
+                .saturating_add(now_unix_secs.saturating_sub(ts).max(0) as u64);
+            if elapsed < tl.duration_secs {
+                ts - (tl.position_secs as i64)
+            } else {
+                now_unix_secs - (tl.duration_secs as i64)
+            }
+        } else {
+            now_unix_secs - (tl.position_secs.min(tl.duration_secs) as i64)
+        };
         let end = start + (tl.duration_secs as i64);
         return Some((start, end));
     }
@@ -375,5 +511,48 @@ mod tests {
         let sanitized = sanitize_discord_text(&long, 128).unwrap();
         assert_eq!(sanitized.chars().count(), 128);
         assert!(sanitized.ends_with("..."));
+    }
+
+    #[test]
+    fn treats_small_timestamp_jitter_as_equivalent() {
+        let track = sample_track(PlaybackStatus::Playing, None);
+        let meta = sample_metadata();
+
+        let p1 = build_presence_payload(&track, Some(&meta), 1_000, 1_010).unwrap();
+        let p2 = build_presence_payload(&track, Some(&meta), 1_002, 1_012).unwrap();
+        let p3 = build_presence_payload(&track, Some(&meta), 1_010, 1_020).unwrap();
+
+        assert!(p1.is_equivalent(&p2));
+        assert!(!p1.is_equivalent(&p3));
+    }
+
+    #[test]
+    fn rate_limiter_enforces_window_and_recovers() {
+        let mut limiter = RateLimiter::new(4, 20);
+        assert!(limiter.can_send(100));
+        limiter.record(100);
+        limiter.record(102);
+        limiter.record(104);
+        assert!(limiter.can_send(106));
+        limiter.record(106);
+
+        assert!(!limiter.can_send(110));
+        assert!(limiter.can_send(120));
+    }
+
+    #[test]
+    fn checks_discord_ipc_error_and_close_responses() {
+        let ok_payload = json!({ "cmd": "SET_ACTIVITY", "evt": null, "data": {} });
+        assert!(check_ipc_response(1, &ok_payload).is_ok());
+
+        let err_payload = json!({
+            "cmd": "SET_ACTIVITY",
+            "evt": "ERROR",
+            "data": { "code": 4000, "message": "Invalid payload" }
+        });
+        let err = check_ipc_response(1, &err_payload).unwrap_err();
+        assert!(err.to_string().contains("Invalid payload"));
+
+        assert!(check_ipc_response(2, &ok_payload).is_err());
     }
 }
