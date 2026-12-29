@@ -13,15 +13,19 @@ use std::env;
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cache::MetadataCache;
 use config::AppConfig;
-use discord::{DiscordPresence, IpcReply, PresencePayload, build_presence_payload};
+use discord::{
+    DiscordPresence, IpcReply, PresenceScheduler, SchedulerDecision, build_presence_payload,
+};
 use instance::SingleInstanceGuard;
 use itunes::{ItunesClient, LookupOutcome};
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
 use tray::{TrayNotifier, TrayStatusUpdate, WorkerCommand, format_tooltip};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
     println!("Apple Music Rich Presence v{}", env!("CARGO_PKG_VERSION"));
@@ -181,6 +185,7 @@ fn run_worker_loop(
     };
 
     let app_started_at = now_unix_secs();
+    let mono_start = Instant::now();
     let mut discord = DiscordPresence::new(cfg.discord_app_id);
     match discord.try_connect() {
         Ok(()) => println!(
@@ -199,13 +204,13 @@ fn run_worker_loop(
     );
 
     let mut rpc_enabled = true;
+    let mut scheduler = PresenceScheduler::new();
     let mut last_state: Option<(String, String, String, PlaybackStatus)> = None;
     let mut last_track_key: Option<(String, String, String)> = None;
     let mut last_timeline_key: Option<Option<(u64, u64, Option<i64>)>> = None;
     let mut last_lookup: Option<LookupOutcome> = None;
-    let mut last_sent_payload: Option<PresencePayload> = None;
     let mut last_tray_update: Option<TrayStatusUpdate> = None;
-    let mut defer_logged_key: Option<String> = None;
+    let mut wait_logged_key: Option<String> = None;
     let mut discord_waiting_logged = false;
     let mut announced_idle = false;
     let mut track_started_at = app_started_at;
@@ -213,6 +218,7 @@ fn run_worker_loop(
 
     loop {
         let now = now_unix_secs();
+        let now_ms = mono_start.elapsed().as_millis() as u64;
         let prefix = log_prefix(app_started_at, now);
         let mut tray_track_text = "Idle".to_string();
 
@@ -237,8 +243,7 @@ fn run_worker_loop(
                     last_lookup = fetch_metadata(&mut itunes, &track);
                     last_track_key = Some(current_track_key);
                     last_timeline_key = None;
-                    last_sent_payload = None;
-                    defer_logged_key = None;
+                    wait_logged_key = None;
                     track_started_at = now;
                     paused_at = None;
                 }
@@ -271,120 +276,105 @@ fn run_worker_loop(
                 }
 
                 let metadata = last_lookup.as_ref().and_then(|o| o.metadata.as_ref());
-                let payload_opt = if rpc_enabled {
+                let desired_payload = if rpc_enabled {
                     build_presence_payload(&track, metadata, track_started_at, now)
                 } else {
                     None
                 };
-
-                if let Some(payload) = payload_opt {
-                    let changed = !last_sent_payload
-                        .as_ref()
-                        .is_some_and(|prev| prev.is_equivalent(&payload));
-                    if !discord.is_connected() || changed {
-                        if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
-                            let key = format!("set:{}", payload.details);
-                            if defer_logged_key.as_deref() != Some(key.as_str()) {
-                                println!(
-                                    "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued \"{}\"",
-                                    payload.details
-                                );
-                                defer_logged_key = Some(key);
-                            }
-                        } else {
-                            defer_logged_key = None;
-                            let since_last = discord
-                                .seconds_since_last_send(now)
-                                .map(|s| format!("{s}s"))
-                                .unwrap_or_else(|| "never".to_string());
-                            println!(
-                                "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\" ts={:?} img={} btn={}",
-                                payload.details,
-                                payload.state,
-                                payload.timestamps,
-                                payload.large_image.is_some(),
-                                payload.button.is_some()
-                            );
-                            match discord.set_presence(&payload) {
-                                Ok(reply) => {
-                                    print_ipc_reply(&prefix, "OK", &reply, debug);
-                                    last_sent_payload = Some(payload);
-                                    discord_waiting_logged = false;
-                                }
-                                Err(err) => {
-                                    last_sent_payload = None;
-                                    if !discord_waiting_logged {
-                                        eprintln!(
-                                            "{prefix} [IPC ERR] SET_ACTIVITY failed: {err}"
-                                        );
-                                        discord_waiting_logged = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if last_sent_payload.is_some() || discord.has_active_presence() {
-                    if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
-                        if defer_logged_key.as_deref() != Some("clear") {
-                            println!(
-                                "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued clear"
-                            );
-                            defer_logged_key = Some("clear".to_string());
-                        }
-                    } else {
-                        let since_last = discord
-                            .seconds_since_last_send(now)
-                            .map(|s| format!("{s}s"))
-                            .unwrap_or_else(|| "never".to_string());
-                        println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
-                        match discord.clear_presence() {
-                            Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
-                            Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
-                            Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
-                        }
-                        last_sent_payload = None;
-                        defer_logged_key = None;
-                    }
-                }
+                let force_resync = desired_payload.is_some() && !discord.is_connected();
+                scheduler.observe(desired_payload, now_ms, force_resync);
             }
             Ok(None) => {
-                if last_sent_payload.is_some() || discord.has_active_presence() {
-                    if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
-                        if defer_logged_key.as_deref() != Some("clear") {
-                            println!(
-                                "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued clear"
-                            );
-                            defer_logged_key = Some("clear".to_string());
-                        }
-                    } else {
-                        let since_last = discord
-                            .seconds_since_last_send(now)
-                            .map(|s| format!("{s}s"))
-                            .unwrap_or_else(|| "never".to_string());
-                        println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
-                        match discord.clear_presence() {
-                            Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
-                            Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
-                            Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
-                        }
-                        last_sent_payload = None;
-                        defer_logged_key = None;
-                    }
-                }
-
                 if !announced_idle {
                     println!("{prefix} No active Apple Music playback detected.");
                     last_state = None;
                     last_track_key = None;
                     last_timeline_key = None;
                     last_lookup = None;
-                    defer_logged_key = None;
+                    wait_logged_key = None;
                     paused_at = None;
                     announced_idle = true;
                 }
+
+                scheduler.observe(None, now_ms, false);
             }
             Err(err) => {
                 eprintln!("{prefix} [SMTC ERR] read error: {err}");
+            }
+        }
+
+        match scheduler.poll_ready(now_ms) {
+            SchedulerDecision::Idle => {
+                wait_logged_key = None;
+            }
+            SchedulerDecision::Wait {
+                target,
+                remaining_ms,
+                waiting_for_debounce,
+            } => {
+                let label = target
+                    .as_ref()
+                    .map(|p| p.details.as_str())
+                    .unwrap_or("clear");
+                let reason = if waiting_for_debounce {
+                    "debounce"
+                } else {
+                    "Discord cooldown"
+                };
+                let key = format!("{reason}:{label}");
+                if wait_logged_key.as_deref() != Some(key.as_str()) {
+                    let wait_secs = remaining_ms.div_ceil(1_000);
+                    println!("{prefix} [IPC WAIT] {reason} (~{wait_secs}s left) for \"{label}\"");
+                    wait_logged_key = Some(key);
+                }
+            }
+            SchedulerDecision::Ready(Some(target)) => {
+                let payload = target.clone();
+                wait_logged_key = None;
+                let since_last = discord
+                    .seconds_since_last_send(now)
+                    .map(|s| format!("{s}s"))
+                    .unwrap_or_else(|| "never".to_string());
+                println!(
+                    "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\" ts={:?} img={} btn={}",
+                    payload.details,
+                    payload.state,
+                    payload.timestamps,
+                    payload.large_image.is_some(),
+                    payload.button.is_some()
+                );
+                match discord.set_presence(&payload) {
+                    Ok(reply) => {
+                        print_ipc_reply(&prefix, "OK", &reply, debug);
+                        scheduler.mark_sent(Some(payload), now_ms);
+                        discord_waiting_logged = false;
+                    }
+                    Err(err) => {
+                        scheduler.reset_sent_state();
+                        if !discord_waiting_logged {
+                            eprintln!("{prefix} [IPC ERR] SET_ACTIVITY failed: {err}");
+                            discord_waiting_logged = true;
+                        }
+                    }
+                }
+            }
+            SchedulerDecision::Ready(None) => {
+                wait_logged_key = None;
+                if discord.has_active_presence() {
+                    let since_last = discord
+                        .seconds_since_last_send(now)
+                        .map(|s| format!("{s}s"))
+                        .unwrap_or_else(|| "never".to_string());
+                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                    match discord.clear_presence() {
+                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
+                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                    }
+                    scheduler.mark_sent(None, now_ms);
+                } else {
+                    scheduler.mark_cleared_without_ipc();
+                }
             }
         }
 
@@ -408,11 +398,11 @@ fn run_worker_loop(
         }
 
         let Some(rx) = &cmd_rx else {
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(POLL_INTERVAL);
             continue;
         };
 
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        match rx.recv_timeout(POLL_INTERVAL) {
             Ok(cmd) => {
                 if !handle_worker_command(
                     cmd,
@@ -421,8 +411,8 @@ fn run_worker_loop(
                     &mut itunes,
                     &mut last_track_key,
                     &mut last_lookup,
-                    &mut last_sent_payload,
-                    &mut defer_logged_key,
+                    &mut scheduler,
+                    &mut wait_logged_key,
                 ) {
                     break;
                 }
@@ -434,8 +424,8 @@ fn run_worker_loop(
                         &mut itunes,
                         &mut last_track_key,
                         &mut last_lookup,
-                        &mut last_sent_payload,
-                        &mut defer_logged_key,
+                        &mut scheduler,
+                        &mut wait_logged_key,
                     ) {
                         return ExitCode::SUCCESS;
                     }
@@ -461,15 +451,15 @@ fn handle_worker_command(
     itunes: &mut ItunesClient,
     last_track_key: &mut Option<(String, String, String)>,
     last_lookup: &mut Option<LookupOutcome>,
-    last_sent_payload: &mut Option<PresencePayload>,
-    defer_logged_key: &mut Option<String>,
+    scheduler: &mut PresenceScheduler,
+    wait_logged_key: &mut Option<String>,
 ) -> bool {
     match cmd {
         WorkerCommand::SetEnabled(enabled) => {
             *rpc_enabled = enabled;
-            *defer_logged_key = None;
+            *wait_logged_key = None;
             if enabled {
-                *last_sent_payload = None;
+                scheduler.reset_sent_state();
                 println!("{prefix} [TRAY] Rich Presence enabled.");
             } else {
                 println!("{prefix} [TRAY] Rich Presence disabled.");
@@ -483,8 +473,8 @@ fn handle_worker_command(
             }
             *last_track_key = None;
             *last_lookup = None;
-            *last_sent_payload = None;
-            *defer_logged_key = None;
+            scheduler.reset_sent_state();
+            *wait_logged_key = None;
             true
         }
         WorkerCommand::Shutdown => {
