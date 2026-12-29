@@ -1,4 +1,6 @@
+mod cache;
 mod config;
+mod itunes;
 mod media;
 
 use std::env;
@@ -7,11 +9,13 @@ use std::thread;
 use std::time::Duration;
 
 use config::AppConfig;
+use itunes::{ItunesClient, LookupOutcome};
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
 
 fn main() -> ExitCode {
     println!("Apple Music Rich Presence v{}", env!("CARGO_PKG_VERSION"));
 
+    let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match AppConfig::load() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -26,6 +30,37 @@ fn main() -> ExitCode {
     println!("Configuration loaded successfully.");
     println!("Discord Application ID: {}", cfg.discord_app_id);
 
+    let mut itunes = match ItunesClient::new() {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("Failed to initialize iTunes API client: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("Metadata cache: {}", itunes.cache_path().display());
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--lookup") {
+        let lookup_args = &args[pos + 1..];
+        if lookup_args.len() < 2 {
+            eprintln!("Usage: apple-music-rich-presence --lookup <title> <artist> [album]");
+            return ExitCode::FAILURE;
+        }
+        let title = &lookup_args[0];
+        let artist = &lookup_args[1];
+        let album = lookup_args.get(2).map(String::as_str).unwrap_or("");
+
+        return match itunes.lookup(title, artist, album) {
+            Ok(outcome) => {
+                print_lookup_outcome(title, artist, album, &outcome);
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("Lookup failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let reader = match SmtcReader::new() {
         Ok(reader) => reader,
         Err(err) => {
@@ -34,7 +69,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let once = env::args().any(|arg| arg == "--once");
+    let once = args.iter().any(|arg| arg == "--once");
     if once {
         match reader.list_session_app_ids() {
             Ok(ids) if ids.is_empty() => println!("Active SMTC sessions: (none)"),
@@ -44,7 +79,8 @@ fn main() -> ExitCode {
 
         return match reader.current_apple_music_track() {
             Ok(Some(track)) => {
-                print_track(&track);
+                let lookup = fetch_metadata(&mut itunes, &track);
+                print_track(&track, lookup.as_ref());
                 ExitCode::SUCCESS
             }
             Ok(None) => {
@@ -60,15 +96,29 @@ fn main() -> ExitCode {
 
     println!("Watching Apple Music via Windows SMTC (Ctrl+C to stop)...");
     let mut last_state: Option<(String, String, String, PlaybackStatus)> = None;
+    let mut last_track_key: Option<(String, String, String)> = None;
+    let mut last_lookup: Option<LookupOutcome> = None;
     let mut announced_idle = false;
 
     loop {
         match reader.current_apple_music_track() {
             Ok(Some(track)) => {
                 let (title, artist, album, status) = track.summary_key();
-                let current_state = (title.to_string(), artist.to_string(), album.to_string(), status);
+                let current_track_key = (title.to_string(), artist.to_string(), album.to_string());
+                let current_state = (
+                    current_track_key.0.clone(),
+                    current_track_key.1.clone(),
+                    current_track_key.2.clone(),
+                    status,
+                );
+
+                if last_track_key.as_ref() != Some(&current_track_key) {
+                    last_lookup = fetch_metadata(&mut itunes, &track);
+                    last_track_key = Some(current_track_key);
+                }
+
                 if last_state.as_ref() != Some(&current_state) {
-                    print_track(&track);
+                    print_track(&track, last_lookup.as_ref());
                     last_state = Some(current_state);
                     announced_idle = false;
                 }
@@ -77,6 +127,8 @@ fn main() -> ExitCode {
                 if !announced_idle {
                     println!("No active Apple Music playback detected.");
                     last_state = None;
+                    last_track_key = None;
+                    last_lookup = None;
                     announced_idle = true;
                 }
             }
@@ -89,7 +141,58 @@ fn main() -> ExitCode {
     }
 }
 
-fn print_track(track: &TrackInfo) {
+fn fetch_metadata(itunes: &mut ItunesClient, track: &TrackInfo) -> Option<LookupOutcome> {
+    match itunes.lookup(&track.title, &track.artist, &track.album) {
+        Ok(outcome) => Some(outcome),
+        Err(err) => {
+            eprintln!("Metadata lookup error: {err}");
+            None
+        }
+    }
+}
+
+fn print_lookup_outcome(title: &str, artist: &str, album: &str, outcome: &LookupOutcome) {
+    let source = if outcome.from_cache {
+        "local cache"
+    } else {
+        "iTunes Search API"
+    };
+
+    println!();
+    println!("Lookup query:");
+    println!("  Title:       {title}");
+    println!("  Artist:      {artist}");
+    if !album.is_empty() {
+        println!("  Album:       {album}");
+    }
+    println!("  Source:      {source}");
+
+    match &outcome.metadata {
+        Some(meta) => {
+            println!(
+                "  Matched:     {} — {}",
+                meta.matched_title, meta.matched_artist
+            );
+            if let Some(matched_album) = &meta.matched_album {
+                println!("  Album Match: {matched_album}");
+            }
+            if let Some(ms) = meta.duration_ms {
+                println!("  Duration:    {}", format_mm_ss(ms / 1000));
+            }
+            println!(
+                "  Artwork:     {}",
+                meta.artwork_url.as_deref().unwrap_or("not found")
+            );
+            println!(
+                "  Apple Music: {}",
+                meta.track_url.as_deref().unwrap_or("not found")
+            );
+        }
+        None => println!("  Result:      no matching track found"),
+    }
+}
+
+fn print_track(track: &TrackInfo, lookup: Option<&LookupOutcome>) {
     println!();
     println!("[{}]", track.status);
     println!("  Title:        {}", track.title);
@@ -102,6 +205,11 @@ fn print_track(track: &TrackInfo) {
     if !track.album_artist.is_empty() && track.album_artist != track.artist {
         println!("  Album Artist: {}", track.album_artist);
     }
+
+    let itunes_duration_ms = lookup
+        .and_then(|o| o.metadata.as_ref())
+        .and_then(|m| m.duration_ms);
+
     match &track.timeline {
         Some(tl) => {
             let updated = tl
@@ -115,7 +223,44 @@ fn print_track(track: &TrackInfo) {
                 updated
             );
         }
-        None => println!("  Timeline:     unavailable via SMTC"),
+        None => match itunes_duration_ms {
+            Some(ms) => println!(
+                "  Timeline:     unavailable via SMTC (iTunes duration: {})",
+                format_mm_ss(ms / 1000)
+            ),
+            None => println!("  Timeline:     unavailable via SMTC"),
+        },
     }
+
     println!("  Source:       {}", track.source_app_id);
+
+    match lookup {
+        Some(outcome) => {
+            let origin = if outcome.from_cache {
+                "local cache"
+            } else {
+                "iTunes Search API"
+            };
+            println!("  Metadata:     {origin}");
+            match &outcome.metadata {
+                Some(meta) => {
+                    println!(
+                        "  Artwork:      {}",
+                        meta.artwork_url.as_deref().unwrap_or("not found")
+                    );
+                    println!(
+                        "  Apple Music:  {}",
+                        meta.track_url.as_deref().unwrap_or("not found")
+                    );
+                }
+                None => {
+                    println!("  Artwork:      not found");
+                    println!("  Apple Music:  not found");
+                }
+            }
+        }
+        None => {
+            println!("  Metadata:     unavailable (lookup error)");
+        }
+    }
 }
