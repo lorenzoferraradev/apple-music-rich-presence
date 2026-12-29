@@ -16,8 +16,8 @@ const MAX_DISCORD_TEXT_LEN: usize = 128;
 const BUTTON_LABEL: &str = "Listen on Apple Music";
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
-const RATE_LIMIT_MAX_UPDATES: usize = 4;
-const RATE_LIMIT_WINDOW_SECS: i64 = 20;
+const RATE_LIMIT_MAX_UPDATES: usize = 1;
+const RATE_LIMIT_WINDOW_SECS: i64 = 16;
 
 /// Structured acknowledgement returned by Discord's local IPC pipe.
 #[derive(Debug, Clone)]
@@ -25,6 +25,7 @@ pub struct IpcReply {
     pub opcode: u32,
     pub cmd: Option<String>,
     pub evt: Option<String>,
+    pub echoed_details: Option<String>,
     pub raw_json: String,
     pub elapsed_ms: u128,
 }
@@ -158,6 +159,11 @@ fn recv_ack(client: &mut DiscordIpcClient) -> Result<IpcReply, DiscordError> {
                 .get("evt")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            echoed_details: payload
+                .get("data")
+                .and_then(|d| d.get("details"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             raw_json,
             elapsed_ms: started.elapsed().as_millis(),
         });
@@ -276,10 +282,16 @@ impl DiscordPresence {
             Ok(None)
         };
 
-        self.last_send_unix_secs = Some(now_unix_secs());
+        let now = now_unix_secs();
+        self.last_send_unix_secs = Some(now);
         self.has_active_presence = false;
         match clear_result {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => {
+                if reply.is_some() {
+                    self.rate_limiter.record(now);
+                }
+                Ok(reply)
+            }
             Err(err) => {
                 self.reset_connection();
                 Err(err)
@@ -592,6 +604,16 @@ mod tests {
         limiter.record(105);
         assert_eq!(limiter.remaining_wait_secs(108), Some(12));
         assert_eq!(limiter.remaining_wait_secs(120), None);
+    }
+
+    #[test]
+    fn rate_limiter_enforces_discord_16s_cooldown() {
+        let mut limiter = RateLimiter::new(RATE_LIMIT_MAX_UPDATES, RATE_LIMIT_WINDOW_SECS);
+        assert_eq!(limiter.remaining_wait_secs(100), None);
+        limiter.record(100);
+        assert_eq!(limiter.remaining_wait_secs(106), Some(10));
+        assert_eq!(limiter.remaining_wait_secs(115), Some(1));
+        assert_eq!(limiter.remaining_wait_secs(116), None);
     }
 
     #[test]
