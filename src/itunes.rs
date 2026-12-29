@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::cache::{MetadataCache, TrackMetadata};
 
 const ITUNES_SEARCH_URL: &str = "https://itunes.apple.com/search";
+const ITUNES_LOOKUP_URL: &str = "https://itunes.apple.com/lookup";
 const ARTWORK_SIZE_PX: u32 = 600;
 const MIN_MATCH_SCORE: i32 = 80;
 
@@ -55,6 +56,8 @@ struct ItunesSearchResponse {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ItunesTrackResult {
+    wrapper_type: Option<String>,
+    artist_id: Option<u64>,
     track_name: Option<String>,
     artist_name: Option<String>,
     collection_name: Option<String>,
@@ -98,32 +101,70 @@ impl ItunesClient {
         artist: &str,
         album: &str,
     ) -> Result<LookupOutcome, ItunesError> {
-        if let Some(cached) = self.cache.get(title, artist, album) {
+        let title_trimmed = title.trim();
+        let artist_trimmed = artist.trim();
+        if title_trimmed.is_empty() || artist_trimmed.is_empty() {
+            return Ok(LookupOutcome {
+                metadata: None,
+                from_cache: false,
+            });
+        }
+
+        if let Some(cached) = self.cache.get(title_trimmed, artist_trimmed, album) {
             return Ok(LookupOutcome {
                 metadata: cached,
                 from_cache: true,
             });
         }
 
-        let has_album = !album.trim().is_empty();
-        let primary_term = if has_album {
-            format!("{title} {artist} {album}")
-        } else {
-            format!("{title} {artist}")
-        };
+        let artist_candidates = extract_artist_candidates(artist_trimmed);
+        let primary_artist = artist_candidates
+            .first()
+            .map(String::as_str)
+            .unwrap_or(artist_trimmed);
 
-        let primary_results = self.search(&primary_term)?;
-        let mut best_match =
-            select_best_match(&primary_results, title, artist, album).map(to_track_metadata);
+        // Stage 1: Direct full-text song search using title + primary artist.
+        let primary_term = format!("{title_trimmed} {primary_artist}");
+        let primary_results = self.search(&primary_term, "song", 25)?;
+        let mut best_match = select_best_match(&primary_results, title_trimmed, artist_trimmed, album)
+            .map(to_track_metadata);
 
-        if best_match.is_none() && has_album {
-            let fallback_term = format!("{title} {artist}");
-            let fallback_results = self.search(&fallback_term)?;
-            best_match =
-                select_best_match(&fallback_results, title, artist, album).map(to_track_metadata);
+        // Stage 2: Relational artist ID lookup fallback (handles iTunes search index gaps).
+        if best_match.is_none() {
+            for candidate_artist in artist_candidates.iter().take(2) {
+                let artist_ids = self.search_artist_ids(candidate_artist)?;
+                for artist_id in artist_ids {
+                    let songs = self.lookup_artist_entities(artist_id, "song", 200)?;
+                    if let Some(matched) =
+                        select_best_match(&songs, title_trimmed, artist_trimmed, album)
+                    {
+                        best_match = Some(to_track_metadata(matched));
+                        break;
+                    }
+
+                    if !album.trim().is_empty() {
+                        let albums = self.lookup_artist_entities(artist_id, "album", 50)?;
+                        if let Some(matched_album) = select_best_album(&albums, album) {
+                            best_match = Some(collection_to_track_metadata(
+                                matched_album,
+                                title_trimmed,
+                                artist_trimmed,
+                            ));
+                            break;
+                        }
+                    }
+                }
+
+                if best_match.is_some() {
+                    break;
+                }
+            }
         }
 
-        if let Err(err) = self.cache.insert(title, artist, album, best_match.clone()) {
+        if let Err(err) =
+            self.cache
+                .insert(title_trimmed, artist_trimmed, album, best_match.clone())
+        {
             eprintln!("Warning: failed to persist metadata cache: {err}");
         }
 
@@ -133,21 +174,107 @@ impl ItunesClient {
         })
     }
 
-    fn search(&self, term: &str) -> Result<Vec<ItunesTrackResult>, ItunesError> {
+    fn search(
+        &self,
+        term: &str,
+        entity: &str,
+        limit: u32,
+    ) -> Result<Vec<ItunesTrackResult>, ItunesError> {
+        let limit_str = limit.to_string();
         let response: ItunesSearchResponse = self
             .http
             .get(ITUNES_SEARCH_URL)
             .query(&[
                 ("term", term),
                 ("media", "music"),
-                ("entity", "song"),
-                ("limit", "10"),
+                ("entity", entity),
+                ("limit", limit_str.as_str()),
             ])
             .send()?
             .error_for_status()?
             .json()?;
 
         Ok(response.results)
+    }
+
+    fn search_artist_ids(&self, artist_name: &str) -> Result<Vec<u64>, ItunesError> {
+        let target = normalize_text(artist_name);
+        if target.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let results = self.search(artist_name, "musicArtist", 10)?;
+        let mut ids = Vec::new();
+
+        for item in results {
+            if item.wrapper_type.as_deref() != Some("artist") {
+                continue;
+            }
+            let cand_name = normalize_text(item.artist_name.as_deref().unwrap_or_default());
+            if cand_name != target {
+                continue;
+            }
+            if let Some(id) = item.artist_id
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+                if ids.len() >= 2 {
+                    break;
+                }
+            }
+        }
+
+        Ok(ids)
+    }
+
+    fn lookup_artist_entities(
+        &self,
+        artist_id: u64,
+        entity: &str,
+        limit: u32,
+    ) -> Result<Vec<ItunesTrackResult>, ItunesError> {
+        let id_str = artist_id.to_string();
+        let limit_str = limit.to_string();
+        let response: ItunesSearchResponse = self
+            .http
+            .get(ITUNES_LOOKUP_URL)
+            .query(&[
+                ("id", id_str.as_str()),
+                ("entity", entity),
+                ("limit", limit_str.as_str()),
+            ])
+            .send()?
+            .error_for_status()?
+            .json()?;
+
+        Ok(response.results)
+    }
+}
+
+fn collection_to_track_metadata(
+    result: &ItunesTrackResult,
+    fallback_title: &str,
+    fallback_artist: &str,
+) -> TrackMetadata {
+    let artwork_url = result
+        .artwork_url100
+        .as_deref()
+        .or(result.artwork_url60.as_deref())
+        .map(|url| upgrade_artwork_url(url, ARTWORK_SIZE_PX));
+
+    TrackMetadata {
+        artwork_url,
+        track_url: result
+            .collection_view_url
+            .clone()
+            .or_else(|| result.track_view_url.clone()),
+        matched_title: fallback_title.to_string(),
+        matched_artist: result
+            .artist_name
+            .clone()
+            .unwrap_or_else(|| fallback_artist.to_string()),
+        matched_album: result.collection_name.clone(),
+        duration_ms: None,
     }
 }
 
@@ -212,6 +339,61 @@ fn contains_non_empty(haystack: &str, needle: &str) -> bool {
         && (haystack.contains(needle) || needle.contains(haystack))
 }
 
+fn extract_artist_candidates(artist: &str) -> Vec<String> {
+    let mut normalized_input = artist.to_string();
+    for marker in [" feat. ", " ft. ", " featuring ", " FEAT. ", " FT. ", " FEATURING "] {
+        normalized_input = normalized_input.replace(marker, ",");
+    }
+
+    let mut result = Vec::new();
+    for part in normalized_input.split([',', '&', '/']) {
+        let cleaned = part.trim();
+        if !cleaned.is_empty()
+            && !result
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(cleaned))
+        {
+            result.push(cleaned.to_string());
+        }
+    }
+
+    if result.is_empty() {
+        let fallback = artist.trim();
+        if !fallback.is_empty() {
+            result.push(fallback.to_string());
+        }
+    }
+
+    result
+}
+
+fn strip_album_suffix(normalized_album: &str) -> &str {
+    normalized_album
+        .strip_suffix(" single")
+        .or_else(|| normalized_album.strip_suffix(" ep"))
+        .map(str::trim)
+        .unwrap_or(normalized_album)
+}
+
+fn select_best_album<'a>(
+    results: &'a [ItunesTrackResult],
+    album: &str,
+) -> Option<&'a ItunesTrackResult> {
+    let target_album = strip_album_suffix(&normalize_text(album)).to_string();
+    if target_album.is_empty() {
+        return None;
+    }
+
+    results.iter().find(|candidate| {
+        if candidate.wrapper_type.as_deref() != Some("collection") {
+            return false;
+        }
+        let cand_album_raw = normalize_text(candidate.collection_name.as_deref().unwrap_or_default());
+        let cand_album = strip_album_suffix(&cand_album_raw);
+        cand_album == target_album
+    })
+}
+
 fn select_best_match<'a>(
     results: &'a [ItunesTrackResult],
     title: &str,
@@ -220,17 +402,31 @@ fn select_best_match<'a>(
 ) -> Option<&'a ItunesTrackResult> {
     let target_title = normalize_text(title);
     let target_artist = normalize_text(artist);
-    let target_album = normalize_text(album);
+    let target_artist_parts: Vec<String> = extract_artist_candidates(artist)
+        .into_iter()
+        .map(|part| normalize_text(&part))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let target_album_raw = normalize_text(album);
+    let target_album = strip_album_suffix(&target_album_raw);
     let target_has_karaoke = target_title.contains("karaoke") || target_artist.contains("karaoke");
     let target_has_tribute = target_title.contains("tribute") || target_artist.contains("tribute");
 
     results
         .iter()
         .filter_map(|candidate| {
+            if matches!(
+                candidate.wrapper_type.as_deref(),
+                Some("artist") | Some("collection")
+            ) {
+                return None;
+            }
+
             let cand_title = normalize_text(candidate.track_name.as_deref().unwrap_or_default());
             let cand_artist = normalize_text(candidate.artist_name.as_deref().unwrap_or_default());
-            let cand_album =
+            let cand_album_raw =
                 normalize_text(candidate.collection_name.as_deref().unwrap_or_default());
+            let cand_album = strip_album_suffix(&cand_album_raw);
 
             let mut score = 0_i32;
 
@@ -256,15 +452,21 @@ fn select_best_match<'a>(
             if !target_artist.is_empty() {
                 if cand_artist == target_artist {
                     score += 80;
-                } else if contains_non_empty(&cand_artist, &target_artist) {
+                } else if contains_non_empty(&cand_artist, &target_artist)
+                    || target_artist_parts
+                        .iter()
+                        .any(|part| contains_non_empty(&cand_artist, part))
+                {
                     score += 45;
+                } else {
+                    return None;
                 }
             }
 
             if !target_album.is_empty() {
                 if cand_album == target_album {
                     score += 40;
-                } else if contains_non_empty(&cand_album, &target_album) {
+                } else if contains_non_empty(cand_album, target_album) {
                     score += 20;
                 }
             }
@@ -294,6 +496,8 @@ mod tests {
         url: Option<&str>,
     ) -> ItunesTrackResult {
         ItunesTrackResult {
+            wrapper_type: Some("track".to_string()),
+            artist_id: Some(12345),
             track_name: Some(track.to_string()),
             artist_name: Some(artist.to_string()),
             collection_name: Some(album.to_string()),
@@ -360,6 +564,27 @@ mod tests {
     }
 
     #[test]
+    fn rejects_wrong_artist_even_when_title_and_album_match() {
+        let results = vec![make_result(
+            "SoundCloud rap",
+            "Party Escort Bot",
+            "SoundCloud rap - Single",
+            Some("https://example.com/100x100bb.jpg"),
+            Some("https://music.apple.com/wrong"),
+        )];
+
+        assert!(
+            select_best_match(
+                &results,
+                "SOUNDCLOUD",
+                "Raspyy, Flaco G & Maska",
+                "SOUNDCLOUD - Single"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn deserializes_itunes_search_json_response() {
         let json = r#"{
             "resultCount": 1,
@@ -387,5 +612,100 @@ mod tests {
             Some("https://music.apple.com/us/album/instant-crush/1")
         );
         assert_eq!(meta.duration_ms, Some(337_560));
+    }
+
+    #[test]
+    fn extracts_individual_artists_from_collaborations() {
+        assert_eq!(
+            extract_artist_candidates("Raspyy, Flaco G & Maska"),
+            vec!["Raspyy", "Flaco G", "Maska"]
+        );
+        assert_eq!(
+            extract_artist_candidates("Artist A feat. Artist B & Artist C"),
+            vec!["Artist A", "Artist B", "Artist C"]
+        );
+        assert_eq!(extract_artist_candidates("Visino Bianco"), vec!["Visino Bianco"]);
+    }
+
+    #[test]
+    fn strips_single_and_ep_album_suffixes() {
+        assert_eq!(strip_album_suffix("giovane k single"), "giovane k");
+        assert_eq!(strip_album_suffix("visino bianco ep"), "visino bianco");
+        assert_eq!(
+            strip_album_suffix("random access memories"),
+            "random access memories"
+        );
+    }
+
+    #[test]
+    fn matches_multi_artist_and_ignores_artist_wrapper_from_lookup() {
+        let json = r#"{
+            "resultCount": 2,
+            "results": [
+                {
+                    "wrapperType": "artist",
+                    "artistId": 1568504705,
+                    "artistName": "Raspyy"
+                },
+                {
+                    "wrapperType": "track",
+                    "artistId": 1568504705,
+                    "trackName": "SOUNDCLOUD",
+                    "artistName": "Raspyy, Flaco G & Maska",
+                    "collectionName": "SOUNDCLOUD - Single",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg",
+                    "trackViewUrl": "https://music.apple.com/us/album/soundcloud/1745407477?i=1745407480&uo=4"
+                }
+            ]
+        }"#;
+
+        let parsed: ItunesSearchResponse = serde_json::from_str(json).unwrap();
+        let best = select_best_match(
+            &parsed.results,
+            "SOUNDCLOUD",
+            "Raspyy, Flaco G & Maska",
+            "SOUNDCLOUD - Single",
+        )
+        .unwrap();
+        assert_eq!(best.track_name.as_deref(), Some("SOUNDCLOUD"));
+    }
+
+    #[test]
+    fn matches_giovane_k_from_artist_lookup_payload() {
+        let json = r#"{
+            "resultCount": 2,
+            "results": [
+                {
+                    "wrapperType": "artist",
+                    "artistId": 1794424339,
+                    "artistName": "Visino Bianco"
+                },
+                {
+                    "wrapperType": "track",
+                    "artistId": 1794424339,
+                    "trackName": "GIOVANE K",
+                    "artistName": "Visino Bianco",
+                    "collectionName": "GIOVANE K - Single",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/4b/47/c0/4b47c0da-4aa3-4a17-720c-c7c1f826d415/26UMGIM32712.rgb.jpg/100x100bb.jpg",
+                    "trackViewUrl": "https://music.apple.com/us/album/giovane-k/1886101191?i=1886101194&uo=4"
+                }
+            ]
+        }"#;
+
+        let parsed: ItunesSearchResponse = serde_json::from_str(json).unwrap();
+        let best = select_best_match(
+            &parsed.results,
+            "GIOVANE K",
+            "Visino Bianco",
+            "GIOVANE K - Single",
+        )
+        .unwrap();
+        let meta = to_track_metadata(best);
+        assert_eq!(
+            meta.artwork_url.as_deref(),
+            Some(
+                "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/4b/47/c0/4b47c0da-4aa3-4a17-720c-c7c1f826d415/26UMGIM32712.rgb.jpg/600x600bb.jpg"
+            )
+        );
     }
 }
