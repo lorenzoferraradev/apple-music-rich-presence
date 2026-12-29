@@ -1,18 +1,27 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod autostart;
 mod cache;
 mod config;
 mod discord;
+mod instance;
 mod itunes;
 mod media;
+mod tray;
 
 use std::env;
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cache::MetadataCache;
 use config::AppConfig;
 use discord::{DiscordPresence, IpcReply, PresencePayload, build_presence_payload};
+use instance::SingleInstanceGuard;
 use itunes::{ItunesClient, LookupOutcome};
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
+use tray::{TrayNotifier, TrayStatusUpdate, WorkerCommand, format_tooltip};
 
 fn main() -> ExitCode {
     println!("Apple Music Rich Presence v{}", env!("CARGO_PKG_VERSION"));
@@ -22,9 +31,6 @@ fn main() -> ExitCode {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("Configuration error: {err}");
-            eprintln!(
-                "Copy `.env.example` to `.env` or set the `DISCORD_APP_ID` environment variable."
-            );
             return ExitCode::FAILURE;
         }
     };
@@ -32,21 +38,21 @@ fn main() -> ExitCode {
     println!("Configuration loaded successfully.");
     println!("Discord Application ID: {}", cfg.discord_app_id);
 
-    let mut itunes = match ItunesClient::new() {
-        Ok(client) => client,
-        Err(err) => {
-            eprintln!("Failed to initialize iTunes API client: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    println!("Metadata cache: {}", itunes.cache_path().display());
-
     if let Some(pos) = args.iter().position(|arg| arg == "--lookup") {
         let lookup_args = &args[pos + 1..];
         if lookup_args.len() < 2 {
             eprintln!("Usage: apple-music-rich-presence --lookup <title> <artist> [album]");
             return ExitCode::FAILURE;
         }
+        let mut itunes = match ItunesClient::new() {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("Failed to initialize iTunes API client: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("Metadata cache: {}", itunes.cache_path().display());
+
         let title = &lookup_args[0];
         let artist = &lookup_args[1];
         let album = lookup_args.get(2).map(String::as_str).unwrap_or("");
@@ -63,16 +69,25 @@ fn main() -> ExitCode {
         };
     }
 
-    let reader = match SmtcReader::new() {
-        Ok(reader) => reader,
-        Err(err) => {
-            eprintln!("Failed to initialize Windows SMTC reader: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let once = args.iter().any(|arg| arg == "--once");
     if once {
+        let mut itunes = match ItunesClient::new() {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("Failed to initialize iTunes API client: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("Metadata cache: {}", itunes.cache_path().display());
+
+        let reader = match SmtcReader::new() {
+            Ok(reader) => reader,
+            Err(err) => {
+                eprintln!("Failed to initialize Windows SMTC reader: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+
         match reader.list_session_app_ids() {
             Ok(ids) if ids.is_empty() => println!("Active SMTC sessions: (none)"),
             Ok(ids) => println!("Active SMTC sessions: {}", ids.join(", ")),
@@ -97,6 +112,74 @@ fn main() -> ExitCode {
     }
 
     let debug = args.iter().any(|arg| arg == "--debug");
+    let no_tray = args.iter().any(|arg| arg == "--no-tray");
+    if no_tray {
+        return run_worker_loop(cfg, debug, None, None);
+    }
+
+    let _guard = match SingleInstanceGuard::acquire() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            println!("Apple Music Rich Presence is already running.");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("Single-instance check failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let cache_dir = config::cache_directory(&MetadataCache::default_path());
+    match tray::run_tray(cache_dir, move |cmd_rx, notifier| {
+        thread::spawn(move || {
+            let _ = run_worker_loop(cfg, debug, Some(cmd_rx), Some(notifier));
+        })
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("System Tray error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_worker_loop(
+    cfg: AppConfig,
+    debug: bool,
+    cmd_rx: Option<Receiver<WorkerCommand>>,
+    notifier: Option<TrayNotifier>,
+) -> ExitCode {
+    let mut itunes = match ItunesClient::new() {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("Failed to initialize iTunes API client: {err}");
+            if let Some(n) = &notifier {
+                n.send(TrayStatusUpdate {
+                    track_label: "Error: iTunes client failed".to_string(),
+                    discord_label: "Discord: Stopped".to_string(),
+                    tooltip: format_tooltip("Initialization error", false),
+                });
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("Metadata cache: {}", itunes.cache_path().display());
+
+    let reader = match SmtcReader::new() {
+        Ok(reader) => reader,
+        Err(err) => {
+            eprintln!("Failed to initialize Windows SMTC reader: {err}");
+            if let Some(n) = &notifier {
+                n.send(TrayStatusUpdate {
+                    track_label: "Error: Windows SMTC failed".to_string(),
+                    discord_label: "Discord: Stopped".to_string(),
+                    tooltip: format_tooltip("SMTC error", false),
+                });
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
     let app_started_at = now_unix_secs();
     let mut discord = DiscordPresence::new(cfg.discord_app_id);
     match discord.try_connect() {
@@ -114,11 +197,14 @@ fn main() -> ExitCode {
         "{} Watching Apple Music via Windows SMTC (Ctrl+C to stop)...",
         log_prefix(app_started_at, now_unix_secs())
     );
+
+    let mut rpc_enabled = true;
     let mut last_state: Option<(String, String, String, PlaybackStatus)> = None;
     let mut last_track_key: Option<(String, String, String)> = None;
     let mut last_timeline_key: Option<Option<(u64, u64, Option<i64>)>> = None;
     let mut last_lookup: Option<LookupOutcome> = None;
     let mut last_sent_payload: Option<PresencePayload> = None;
+    let mut last_tray_update: Option<TrayStatusUpdate> = None;
     let mut defer_logged_key: Option<String> = None;
     let mut discord_waiting_logged = false;
     let mut announced_idle = false;
@@ -128,6 +214,7 @@ fn main() -> ExitCode {
     loop {
         let now = now_unix_secs();
         let prefix = log_prefix(app_started_at, now);
+        let mut tray_track_text = "Idle".to_string();
 
         match reader.current_apple_music_track() {
             Ok(Some(track)) => {
@@ -143,6 +230,8 @@ fn main() -> ExitCode {
                     .timeline
                     .as_ref()
                     .map(|tl| (tl.position_secs, tl.duration_secs, tl.last_updated_unix_secs));
+
+                tray_track_text = format!("{status}: {title} — {artist}");
 
                 if last_track_key.as_ref() != Some(&current_track_key) {
                     last_lookup = fetch_metadata(&mut itunes, &track);
@@ -182,9 +271,13 @@ fn main() -> ExitCode {
                 }
 
                 let metadata = last_lookup.as_ref().and_then(|o| o.metadata.as_ref());
-                if let Some(payload) =
+                let payload_opt = if rpc_enabled {
                     build_presence_payload(&track, metadata, track_started_at, now)
-                {
+                } else {
+                    None
+                };
+
+                if let Some(payload) = payload_opt {
                     let changed = !last_sent_payload
                         .as_ref()
                         .is_some_and(|prev| prev.is_equivalent(&payload));
@@ -295,7 +388,109 @@ fn main() -> ExitCode {
             }
         }
 
-        thread::sleep(Duration::from_secs(2));
+        if let Some(notifier) = &notifier {
+            let discord_label = if !rpc_enabled {
+                "Discord: Paused (disabled)".to_string()
+            } else if discord.is_connected() {
+                "Discord: Connected".to_string()
+            } else {
+                "Discord: Waiting for Discord...".to_string()
+            };
+            let update = TrayStatusUpdate {
+                track_label: format!("Now playing: {tray_track_text}"),
+                discord_label,
+                tooltip: format_tooltip(&tray_track_text, rpc_enabled),
+            };
+            if last_tray_update.as_ref() != Some(&update) {
+                notifier.send(update.clone());
+                last_tray_update = Some(update);
+            }
+        }
+
+        let Some(rx) = &cmd_rx else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(cmd) => {
+                if !handle_worker_command(
+                    cmd,
+                    &prefix,
+                    &mut rpc_enabled,
+                    &mut itunes,
+                    &mut last_track_key,
+                    &mut last_lookup,
+                    &mut last_sent_payload,
+                    &mut defer_logged_key,
+                ) {
+                    break;
+                }
+                while let Ok(next_cmd) = rx.try_recv() {
+                    if !handle_worker_command(
+                        next_cmd,
+                        &prefix,
+                        &mut rpc_enabled,
+                        &mut itunes,
+                        &mut last_track_key,
+                        &mut last_lookup,
+                        &mut last_sent_payload,
+                        &mut defer_logged_key,
+                    ) {
+                        return ExitCode::SUCCESS;
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    println!(
+        "{} Shutting down cleanly...",
+        log_prefix(app_started_at, now_unix_secs())
+    );
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_worker_command(
+    cmd: WorkerCommand,
+    prefix: &str,
+    rpc_enabled: &mut bool,
+    itunes: &mut ItunesClient,
+    last_track_key: &mut Option<(String, String, String)>,
+    last_lookup: &mut Option<LookupOutcome>,
+    last_sent_payload: &mut Option<PresencePayload>,
+    defer_logged_key: &mut Option<String>,
+) -> bool {
+    match cmd {
+        WorkerCommand::SetEnabled(enabled) => {
+            *rpc_enabled = enabled;
+            *defer_logged_key = None;
+            if enabled {
+                *last_sent_payload = None;
+                println!("{prefix} [TRAY] Rich Presence enabled.");
+            } else {
+                println!("{prefix} [TRAY] Rich Presence disabled.");
+            }
+            true
+        }
+        WorkerCommand::ClearCache => {
+            match itunes.clear_cache() {
+                Ok(()) => println!("{prefix} [TRAY] Metadata cache cleared."),
+                Err(err) => eprintln!("{prefix} [TRAY ERR] failed to clear cache: {err}"),
+            }
+            *last_track_key = None;
+            *last_lookup = None;
+            *last_sent_payload = None;
+            *defer_logged_key = None;
+            true
+        }
+        WorkerCommand::Shutdown => {
+            println!("{prefix} [TRAY] Quit requested.");
+            false
+        }
     }
 }
 
