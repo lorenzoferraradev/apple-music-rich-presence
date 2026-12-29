@@ -7,7 +7,14 @@ use std::thread;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::{Icon as WindowIcon, WindowBuilder};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Icon as WindowIcon, ResizeDirection, Window, WindowBuilder};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_ROUND,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::UI::Controls::MARGINS;
 use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
 use wry::{WebContext, WebViewBuilder};
 
@@ -19,8 +26,17 @@ const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../../ui/dist/assets/app.js");
 const APP_CSS: &[u8] = include_bytes!("../../ui/dist/assets/app.css");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowControl {
+    Drag,
+    Minimize,
+    Close,
+    Resize(ResizeDirection),
+}
+
 enum GuiEvent {
     BridgeResponse(String),
+    WindowControl(WindowControl),
 }
 
 /// Runs the on-demand WebView2 dashboard in its own `--gui` subprocess.
@@ -70,11 +86,18 @@ pub fn run_gui() -> Result<(), String> {
         .with_title("Apple Music Rich Presence")
         .with_inner_size(LogicalSize::new(920.0, 620.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
+        .with_decorations(false)
+        .with_resizable(true)
+        .with_maximizable(false)
+        .with_undecorated_shadow(true)
         .with_window_icon(Some(window_icon))
         .build(&event_loop)
         .map_err(|err| format!("failed to create dashboard window: {err}"))?;
 
+    apply_win32_frameless_chrome(&window);
+
     let web_context = Box::leak(Box::new(WebContext::new(Some(webview2_data_dir()))));
+    let ipc_proxy = event_loop.create_proxy();
 
     let webview = WebViewBuilder::new_with_web_context(web_context)
         .with_custom_protocol("amrp".into(), |_webview_id, request| {
@@ -82,7 +105,12 @@ pub fn run_gui() -> Result<(), String> {
         })
         .with_url("http://amrp.localhost/")
         .with_ipc_handler(move |request| {
-            let _ = req_tx.send(request.body().clone());
+            let body = request.body();
+            if let Some(ctrl) = parse_window_control(body) {
+                let _ = ipc_proxy.send_event(GuiEvent::WindowControl(ctrl));
+            } else {
+                let _ = req_tx.send(body.clone());
+            }
         })
         .build(&window)
         .map_err(|err| format!("failed to initialize WebView2: {err}"))?;
@@ -95,6 +123,20 @@ pub fn run_gui() -> Result<(), String> {
                 let script = format!("window.__onBridgeResponse({json});");
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(GuiEvent::WindowControl(ctrl)) => match ctrl {
+                WindowControl::Drag => {
+                    let _ = window.drag_window();
+                }
+                WindowControl::Minimize => {
+                    window.set_minimized(true);
+                }
+                WindowControl::Close => {
+                    *control_flow = ControlFlow::Exit;
+                }
+                WindowControl::Resize(dir) => {
+                    let _ = window.drag_resize_window(dir);
+                }
+            },
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -104,6 +146,52 @@ pub fn run_gui() -> Result<(), String> {
             _ => {}
         }
     });
+}
+
+fn apply_win32_frameless_chrome(window: &Window) {
+    let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+    let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+    let margins = MARGINS {
+        cxLeftWidth: 1,
+        cxRightWidth: 1,
+        cyTopHeight: 1,
+        cyBottomHeight: 1,
+    };
+
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE as *const core::ffi::c_void,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+fn parse_window_control(raw: &str) -> Option<WindowControl> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let action = value.get("action")?.as_str()?;
+    match action {
+        "window_drag" => Some(WindowControl::Drag),
+        "window_minimize" => Some(WindowControl::Minimize),
+        "window_close" => Some(WindowControl::Close),
+        "window_resize" => {
+            let dir = match value.get("direction")?.as_str()? {
+                "n" => ResizeDirection::North,
+                "s" => ResizeDirection::South,
+                "e" => ResizeDirection::East,
+                "w" => ResizeDirection::West,
+                "ne" => ResizeDirection::NorthEast,
+                "nw" => ResizeDirection::NorthWest,
+                "se" => ResizeDirection::SouthEast,
+                "sw" => ResizeDirection::SouthWest,
+                _ => return None,
+            };
+            Some(WindowControl::Resize(dir))
+        }
+        _ => None,
+    }
 }
 
 fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
@@ -176,5 +264,39 @@ mod tests {
 
         let missing = serve_asset("/missing");
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn parse_window_control_handles_chrome_actions_only() {
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_drag"}"#),
+            Some(WindowControl::Drag)
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_minimize"}"#),
+            Some(WindowControl::Minimize)
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_close"}"#),
+            Some(WindowControl::Close)
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_resize","direction":"n"}"#),
+            Some(WindowControl::Resize(ResizeDirection::North))
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_resize","direction":"ne"}"#),
+            Some(WindowControl::Resize(ResizeDirection::NorthEast))
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_resize","direction":"sw"}"#),
+            Some(WindowControl::Resize(ResizeDirection::SouthWest))
+        );
+        assert_eq!(
+            parse_window_control(r#"{"action":"window_resize","direction":"invalid"}"#),
+            None
+        );
+        assert_eq!(parse_window_control(r#"{"action":"get_state"}"#), None);
+        assert_eq!(parse_window_control("not json"), None);
     }
 }
