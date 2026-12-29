@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use config::AppConfig;
-use discord::{DiscordPresence, PresencePayload, build_presence_payload};
+use discord::{DiscordPresence, IpcReply, PresencePayload, build_presence_payload};
 use itunes::{ItunesClient, LookupOutcome};
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
 
@@ -96,26 +96,37 @@ fn main() -> ExitCode {
         };
     }
 
+    let app_started_at = now_unix_secs();
     let mut discord = DiscordPresence::new(cfg.discord_app_id);
     match discord.try_connect() {
-        Ok(()) => println!("Connected to Discord IPC."),
-        Err(_) => {
-            println!("Discord Desktop not detected yet; will retry automatically when available.");
-        }
+        Ok(()) => println!(
+            "{} [IPC] Connected to Discord IPC.",
+            log_prefix(app_started_at, now_unix_secs())
+        ),
+        Err(err) => println!(
+            "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
+            log_prefix(app_started_at, now_unix_secs())
+        ),
     }
 
-    println!("Watching Apple Music via Windows SMTC (Ctrl+C to stop)...");
+    println!(
+        "{} Watching Apple Music via Windows SMTC (Ctrl+C to stop)...",
+        log_prefix(app_started_at, now_unix_secs())
+    );
     let mut last_state: Option<(String, String, String, PlaybackStatus)> = None;
     let mut last_track_key: Option<(String, String, String)> = None;
+    let mut last_timeline_key: Option<Option<(u64, u64, Option<i64>)>> = None;
     let mut last_lookup: Option<LookupOutcome> = None;
     let mut last_sent_payload: Option<PresencePayload> = None;
+    let mut defer_logged_for: Option<String> = None;
     let mut discord_waiting_logged = false;
     let mut announced_idle = false;
-    let mut track_started_at = now_unix_secs();
+    let mut track_started_at = app_started_at;
     let mut paused_at: Option<i64> = None;
 
     loop {
         let now = now_unix_secs();
+        let prefix = log_prefix(app_started_at, now);
 
         match reader.current_apple_music_track() {
             Ok(Some(track)) => {
@@ -127,11 +138,17 @@ fn main() -> ExitCode {
                     current_track_key.2.clone(),
                     status,
                 );
+                let current_timeline_key = track
+                    .timeline
+                    .as_ref()
+                    .map(|tl| (tl.position_secs, tl.duration_secs, tl.last_updated_unix_secs));
 
                 if last_track_key.as_ref() != Some(&current_track_key) {
                     last_lookup = fetch_metadata(&mut itunes, &track);
                     last_track_key = Some(current_track_key);
+                    last_timeline_key = None;
                     last_sent_payload = None;
+                    defer_logged_for = None;
                     track_started_at = now;
                     paused_at = None;
                 }
@@ -147,7 +164,18 @@ fn main() -> ExitCode {
                 if last_state.as_ref() != Some(&current_state) {
                     print_track(&track, last_lookup.as_ref());
                     last_state = Some(current_state);
+                    last_timeline_key = Some(current_timeline_key);
                     announced_idle = false;
+                } else if last_timeline_key.as_ref() != Some(&current_timeline_key) {
+                    match current_timeline_key {
+                        Some((pos, dur, updated)) => println!(
+                            "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
+                            format_mm_ss(pos),
+                            format_mm_ss(dur)
+                        ),
+                        None => println!("{prefix} [SMTC] timeline changed: unavailable"),
+                    }
+                    last_timeline_key = Some(current_timeline_key);
                 }
 
                 let metadata = last_lookup.as_ref().and_then(|o| o.metadata.as_ref());
@@ -157,59 +185,110 @@ fn main() -> ExitCode {
                     let changed = !last_sent_payload
                         .as_ref()
                         .is_some_and(|prev| prev.is_equivalent(&payload));
-                    if (!discord.is_connected() || changed) && discord.can_send_now(now) {
-                        match discord.set_presence(&payload) {
-                            Ok(()) => {
-                                println!("  Discord:      Rich Presence updated");
-                                last_sent_payload = Some(payload);
-                                discord_waiting_logged = false;
+                    if !discord.is_connected() || changed {
+                        if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
+                            if defer_logged_for.as_deref() != Some(payload.details.as_str()) {
+                                println!(
+                                    "{prefix} [IPC DEFER] rate-limited locally (~{wait_secs}s left) for \"{}\"",
+                                    payload.details
+                                );
+                                defer_logged_for = Some(payload.details.clone());
                             }
-                            Err(err) => {
-                                last_sent_payload = None;
-                                if !discord_waiting_logged {
-                                    eprintln!(
-                                        "  Discord:      waiting for Discord Desktop ({err})"
-                                    );
-                                    discord_waiting_logged = true;
+                        } else {
+                            defer_logged_for = None;
+                            let since_last = discord
+                                .seconds_since_last_send(now)
+                                .map(|s| format!("{s}s"))
+                                .unwrap_or_else(|| "never".to_string());
+                            println!(
+                                "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\" ts={:?} img={} btn={}",
+                                payload.details,
+                                payload.state,
+                                payload.timestamps,
+                                payload.large_image.is_some(),
+                                payload.button.is_some()
+                            );
+                            match discord.set_presence(&payload) {
+                                Ok(reply) => {
+                                    print_ipc_reply(&prefix, "OK", &reply);
+                                    last_sent_payload = Some(payload);
+                                    discord_waiting_logged = false;
+                                }
+                                Err(err) => {
+                                    last_sent_payload = None;
+                                    if !discord_waiting_logged {
+                                        eprintln!(
+                                            "{prefix} [IPC ERR] SET_ACTIVITY failed: {err}"
+                                        );
+                                        discord_waiting_logged = true;
+                                    }
                                 }
                             }
                         }
                     }
                 } else if last_sent_payload.is_some() || discord.has_active_presence() {
-                    if let Err(err) = discord.clear_presence() {
-                        eprintln!("  Discord:      failed to clear presence ({err})");
-                    } else {
-                        println!("  Discord:      Rich Presence cleared");
+                    let since_last = discord
+                        .seconds_since_last_send(now)
+                        .map(|s| format!("{s}s"))
+                        .unwrap_or_else(|| "never".to_string());
+                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                    match discord.clear_presence() {
+                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply),
+                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
                     }
                     last_sent_payload = None;
+                    defer_logged_for = None;
                 }
             }
             Ok(None) => {
                 if last_sent_payload.is_some() || discord.has_active_presence() {
-                    if let Err(err) = discord.clear_presence() {
-                        eprintln!("  Discord:      failed to clear presence ({err})");
-                    } else {
-                        println!("  Discord:      Rich Presence cleared");
+                    let since_last = discord
+                        .seconds_since_last_send(now)
+                        .map(|s| format!("{s}s"))
+                        .unwrap_or_else(|| "never".to_string());
+                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                    match discord.clear_presence() {
+                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply),
+                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
                     }
                     last_sent_payload = None;
                 }
 
                 if !announced_idle {
-                    println!("No active Apple Music playback detected.");
+                    println!("{prefix} No active Apple Music playback detected.");
                     last_state = None;
                     last_track_key = None;
+                    last_timeline_key = None;
                     last_lookup = None;
+                    defer_logged_for = None;
                     paused_at = None;
                     announced_idle = true;
                 }
             }
             Err(err) => {
-                eprintln!("SMTC read error: {err}");
+                eprintln!("{prefix} [SMTC ERR] read error: {err}");
             }
         }
 
         thread::sleep(Duration::from_secs(2));
     }
+}
+
+fn log_prefix(started_at: i64, now: i64) -> String {
+    format!("[+{:04}s | unix={now}]", now.saturating_sub(started_at))
+}
+
+fn print_ipc_reply(prefix: &str, label: &str, reply: &IpcReply) {
+    println!(
+        "{prefix} [IPC <-] {label} ({}ms) op={} cmd={} evt={} | raw={}",
+        reply.elapsed_ms,
+        reply.opcode,
+        reply.cmd.as_deref().unwrap_or("none"),
+        reply.evt.as_deref().unwrap_or("null"),
+        reply.raw_json
+    );
 }
 
 fn now_unix_secs() -> i64 {

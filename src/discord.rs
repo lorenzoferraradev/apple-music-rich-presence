@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{
     DiscordIpc, DiscordIpcClient,
@@ -18,6 +18,16 @@ const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
 const RATE_LIMIT_MAX_UPDATES: usize = 4;
 const RATE_LIMIT_WINDOW_SECS: i64 = 20;
+
+/// Structured acknowledgement returned by Discord's local IPC pipe.
+#[derive(Debug, Clone)]
+pub struct IpcReply {
+    pub opcode: u32,
+    pub cmd: Option<String>,
+    pub evt: Option<String>,
+    pub raw_json: String,
+    pub elapsed_ms: u128,
+}
 
 /// Normalized Rich Presence payload derived from SMTC playback and iTunes metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +90,14 @@ impl RateLimiter {
         }
     }
 
-    fn can_send(&mut self, now_unix_secs: i64) -> bool {
+    fn remaining_wait_secs(&mut self, now_unix_secs: i64) -> Option<i64> {
         self.prune(now_unix_secs);
-        self.recent_unix_secs.len() < self.max_updates
+        if self.recent_unix_secs.len() < self.max_updates {
+            return None;
+        }
+        let oldest = self.recent_unix_secs.front().copied()?;
+        let elapsed = now_unix_secs.saturating_sub(oldest);
+        Some((self.window_secs - elapsed).max(1))
     }
 
     fn record(&mut self, now_unix_secs: i64) {
@@ -98,11 +113,11 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn check_ipc_response(op: u32, payload: &Value) -> Result<(), DiscordError> {
+fn check_ipc_response(op: u32, payload: &Value, raw_json: &str) -> Result<(), DiscordError> {
     if op == 2 {
-        return Err(DiscordError::Ipc(
-            "Discord closed the IPC connection".to_string(),
-        ));
+        return Err(DiscordError::Ipc(format!(
+            "Discord closed the IPC connection (raw={raw_json})"
+        )));
     }
 
     if payload.get("evt").and_then(Value::as_str) == Some("ERROR") {
@@ -111,14 +126,15 @@ fn check_ipc_response(op: u32, payload: &Value) -> Result<(), DiscordError> {
             .and_then(|d| d.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("unknown RPC error");
-        return Err(DiscordError::Ipc(message.to_string()));
+        return Err(DiscordError::Ipc(format!("{message} (raw={raw_json})")));
     }
 
     Ok(())
 }
 
 /// Drains Discord's acknowledgement frame so Windows' 4 KB Named Pipe buffer never fills up.
-fn recv_ack(client: &mut DiscordIpcClient) -> Result<(), DiscordError> {
+fn recv_ack(client: &mut DiscordIpcClient) -> Result<IpcReply, DiscordError> {
+    let started = Instant::now();
     for _ in 0..4 {
         let (op, payload) = client
             .recv()
@@ -130,7 +146,21 @@ fn recv_ack(client: &mut DiscordIpcClient) -> Result<(), DiscordError> {
                 .map_err(|err| DiscordError::Ipc(err.to_string()))?;
             continue;
         }
-        return check_ipc_response(op, &payload);
+        let raw_json = payload.to_string();
+        check_ipc_response(op, &payload, &raw_json)?;
+        return Ok(IpcReply {
+            opcode: op,
+            cmd: payload
+                .get("cmd")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            evt: payload
+                .get("evt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            raw_json,
+            elapsed_ms: started.elapsed().as_millis(),
+        });
     }
 
     Err(DiscordError::Ipc(
@@ -159,6 +189,7 @@ pub struct DiscordPresence {
     client: Option<DiscordIpcClient>,
     connected: bool,
     has_active_presence: bool,
+    last_send_unix_secs: Option<i64>,
     rate_limiter: RateLimiter,
 }
 
@@ -169,6 +200,7 @@ impl DiscordPresence {
             client: None,
             connected: false,
             has_active_presence: false,
+            last_send_unix_secs: None,
             rate_limiter: RateLimiter::new(RATE_LIMIT_MAX_UPDATES, RATE_LIMIT_WINDOW_SECS),
         }
     }
@@ -181,8 +213,13 @@ impl DiscordPresence {
         self.has_active_presence
     }
 
-    pub fn can_send_now(&mut self, now_unix_secs: i64) -> bool {
-        self.rate_limiter.can_send(now_unix_secs)
+    pub fn seconds_since_last_send(&self, now_unix_secs: i64) -> Option<i64> {
+        self.last_send_unix_secs
+            .map(|last| now_unix_secs.saturating_sub(last))
+    }
+
+    pub fn rate_limit_remaining_secs(&mut self, now_unix_secs: i64) -> Option<i64> {
+        self.rate_limiter.remaining_wait_secs(now_unix_secs)
     }
 
     pub fn try_connect(&mut self) -> Result<(), DiscordError> {
@@ -200,25 +237,30 @@ impl DiscordPresence {
         Ok(())
     }
 
-    pub fn set_presence(&mut self, payload: &PresencePayload) -> Result<(), DiscordError> {
+    pub fn set_presence(&mut self, payload: &PresencePayload) -> Result<IpcReply, DiscordError> {
         if !self.connected {
             self.try_connect()?;
         }
 
-        if let Err(first_err) = self.send_activity(payload) {
-            self.reset_connection();
-            self.try_connect().map_err(|_| first_err)?;
-            self.send_activity(payload)?;
-        }
+        let reply = match self.send_activity(payload) {
+            Ok(reply) => reply,
+            Err(first_err) => {
+                self.reset_connection();
+                self.try_connect().map_err(|_| first_err)?;
+                self.send_activity(payload)?
+            }
+        };
 
-        self.rate_limiter.record(now_unix_secs());
+        let now = now_unix_secs();
+        self.last_send_unix_secs = Some(now);
+        self.rate_limiter.record(now);
         self.has_active_presence = true;
-        Ok(())
+        Ok(reply)
     }
 
-    pub fn clear_presence(&mut self) -> Result<(), DiscordError> {
+    pub fn clear_presence(&mut self) -> Result<Option<IpcReply>, DiscordError> {
         if !self.has_active_presence {
-            return Ok(());
+            return Ok(None);
         }
 
         let clear_result = if self.connected {
@@ -226,24 +268,26 @@ impl DiscordPresence {
                 client
                     .clear_activity()
                     .map_err(|err| DiscordError::Ipc(err.to_string()))
-                    .and_then(|()| recv_ack(client))
+                    .and_then(|()| recv_ack(client).map(Some))
             } else {
-                Ok(())
+                Ok(None)
             }
         } else {
-            Ok(())
+            Ok(None)
         };
 
+        self.last_send_unix_secs = Some(now_unix_secs());
         self.has_active_presence = false;
-        if let Err(err) = clear_result {
-            self.reset_connection();
-            return Err(err);
+        match clear_result {
+            Ok(reply) => Ok(reply),
+            Err(err) => {
+                self.reset_connection();
+                Err(err)
+            }
         }
-
-        Ok(())
     }
 
-    fn send_activity(&mut self, payload: &PresencePayload) -> Result<(), DiscordError> {
+    fn send_activity(&mut self, payload: &PresencePayload) -> Result<IpcReply, DiscordError> {
         let client = self
             .client
             .as_mut()
@@ -529,30 +573,42 @@ mod tests {
     #[test]
     fn rate_limiter_enforces_window_and_recovers() {
         let mut limiter = RateLimiter::new(4, 20);
-        assert!(limiter.can_send(100));
+        assert!(limiter.remaining_wait_secs(100).is_none());
         limiter.record(100);
         limiter.record(102);
         limiter.record(104);
-        assert!(limiter.can_send(106));
+        assert!(limiter.remaining_wait_secs(106).is_none());
         limiter.record(106);
 
-        assert!(!limiter.can_send(110));
-        assert!(limiter.can_send(120));
+        assert!(limiter.remaining_wait_secs(110).is_some());
+        assert!(limiter.remaining_wait_secs(120).is_none());
+    }
+
+    #[test]
+    fn rate_limiter_reports_wait_time_when_full() {
+        let mut limiter = RateLimiter::new(2, 20);
+        assert_eq!(limiter.remaining_wait_secs(100), None);
+        limiter.record(100);
+        limiter.record(105);
+        assert_eq!(limiter.remaining_wait_secs(108), Some(12));
+        assert_eq!(limiter.remaining_wait_secs(120), None);
     }
 
     #[test]
     fn checks_discord_ipc_error_and_close_responses() {
         let ok_payload = json!({ "cmd": "SET_ACTIVITY", "evt": null, "data": {} });
-        assert!(check_ipc_response(1, &ok_payload).is_ok());
+        let ok_raw = ok_payload.to_string();
+        assert!(check_ipc_response(1, &ok_payload, &ok_raw).is_ok());
 
         let err_payload = json!({
             "cmd": "SET_ACTIVITY",
             "evt": "ERROR",
             "data": { "code": 4000, "message": "Invalid payload" }
         });
-        let err = check_ipc_response(1, &err_payload).unwrap_err();
+        let err_raw = err_payload.to_string();
+        let err = check_ipc_response(1, &err_payload, &err_raw).unwrap_err();
         assert!(err.to_string().contains("Invalid payload"));
 
-        assert!(check_ipc_response(2, &ok_payload).is_err());
+        assert!(check_ipc_response(2, &ok_payload, &ok_raw).is_err());
     }
 }
