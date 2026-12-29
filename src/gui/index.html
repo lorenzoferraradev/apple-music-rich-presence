@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Apple Music Rich Presence</title>
+  <style>/*__STYLE__*/</style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <div class="brand-icon">♪</div>
+          <div>
+            <div class="brand-title">Apple Music RPC</div>
+            <div class="brand-version" id="appVersion">v0.1.0</div>
+          </div>
+        </div>
+        <button class="theme-quick-btn" id="themeQuickBtn" title="Toggle Dark / Light theme">☀</button>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="now-playing">
+          <span class="nav-icon">♫</span>
+          <span>Now Playing</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙</span>
+          <span>Settings</span>
+        </button>
+        <button class="nav-item" data-view="cache-logs">
+          <span class="nav-icon">▤</span>
+          <span>Cache &amp; Logs</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="service-status">
+          <div class="status-row">
+            <span class="status-left"><span class="dot" id="amDot"></span>Apple Music</span>
+            <span id="amStatusText">Idle</span>
+          </div>
+          <div class="status-row">
+            <span class="status-left"><span class="dot" id="dcDot"></span>Discord</span>
+            <span id="dcStatusText">Waiting</span>
+          </div>
+        </div>
+        <div class="rpc-quick-toggle">
+          <span>Rich Presence</span>
+          <label class="switch">
+            <input type="checkbox" id="sidebarEnabledToggle" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- Now Playing View -->
+      <section class="view active" id="view-now-playing">
+        <div class="view-header">
+          <h1>Now Playing</h1>
+          <span class="view-subtitle" id="syncStatusText">Ready</span>
+        </div>
+
+        <div class="hero-card">
+          <div class="hero-bg" id="heroBg"></div>
+          <div class="hero-overlay"></div>
+          <div class="hero-inner">
+            <div class="cover-art" id="heroCover">♪</div>
+            <div class="hero-info">
+              <div class="pill-row">
+                <span class="pill" id="playbackPill">Idle</span>
+                <span class="pill neutral" id="metaSourcePill">SMTC</span>
+              </div>
+              <div class="track-title" id="trackTitle">No active playback</div>
+              <div class="track-artist" id="trackArtist">Open Apple Music and play a track</div>
+              <div class="track-album" id="trackAlbum"></div>
+              <div class="progress-wrap">
+                <div class="progress-bar">
+                  <div class="progress-fill" id="progressFill"></div>
+                </div>
+                <div class="progress-times">
+                  <span id="timeElapsed">--:--</span>
+                  <span id="timeDuration">--:--</span>
+                </div>
+              </div>
+              <div class="hero-actions">
+                <button class="btn primary" id="openAppleMusicBtn" disabled>Open in Apple Music</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-title">Discord Preview</span>
+            <span class="pill discord" id="discordPreviewPill">Inactive</span>
+          </div>
+          <div class="discord-preview">
+            <div class="discord-header" id="discordPreviewHeader">Listening to Apple Music</div>
+            <div class="discord-body">
+              <div class="discord-cover" id="discordPreviewCover">♪</div>
+              <div class="discord-meta">
+                <div class="discord-details" id="discordPreviewDetails">Nothing playing</div>
+                <div class="discord-state" id="discordPreviewState">Start a song to share your status</div>
+                <div class="discord-album" id="discordPreviewAlbum"></div>
+              </div>
+              <span class="discord-btn-preview" id="discordPreviewButton" style="display: none;">Listen on Apple Music</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings View -->
+      <section class="view" id="view-settings">
+        <div class="view-header">
+          <h1>Settings</h1>
+          <span class="view-subtitle">Saved automatically to config.toml</span>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Appearance &amp; General</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Theme</div>
+              <div class="setting-desc">Switch between Dark (#343434 / Ivory) and Light (Ivory / #343434)</div>
+            </div>
+            <div class="segmented" id="themeSegmented">
+              <button class="seg-btn" data-theme-value="dark">Dark</button>
+              <button class="seg-btn" data-theme-value="light">Light</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Enable Rich Presence</div>
+              <div class="setting-desc">Temporarily hide your status on Discord without closing the app</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settingsEnabledToggle" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Start with Windows</div>
+              <div class="setting-desc">Launch silently in the System Tray when you sign in</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="autostartToggle">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Discord Presence</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Status display style</div>
+              <div class="setting-desc">Choose what appears next to &ldquo;Listening to...&rdquo; in Discord</div>
+            </div>
+            <div class="segmented" id="displayStyleSegmented">
+              <button class="seg-btn" data-style-value="app_name">Apple Music</button>
+              <button class="seg-btn" data-style-value="artist">Artist</button>
+              <button class="seg-btn" data-style-value="track">Track</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Show &ldquo;Listen on Apple Music&rdquo; button</div>
+              <div class="setting-desc">Attach a clickable link button to your Discord activity card</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="showButtonToggle" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Skip debounce delay</div>
+              <div class="setting-desc">Wait before publishing track changes so rapid skips are coalesced</div>
+            </div>
+            <div class="range-group">
+              <input type="range" id="debounceRange" min="0" max="5" step="1" value="2">
+              <span class="range-value" id="debounceValue">2s</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Advanced</div>
+          <div>
+            <div class="setting-label">Discord Application ID</div>
+            <div class="setting-desc">Leave blank to use the built-in default application ID</div>
+            <div class="input-row">
+              <input type="text" class="text-input" id="appIdInput" placeholder="Default built-in Application ID">
+              <button class="btn primary" id="saveAppIdBtn">Save</button>
+              <button class="btn" id="resetAppIdBtn">Reset</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cache & Logs View -->
+      <section class="view" id="view-cache-logs">
+        <div class="view-header">
+          <h1>Cache &amp; Logs</h1>
+          <span class="view-subtitle">Local iTunes cache and live daemon events</span>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Metadata Cache</div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-value" id="cacheCount">0</div>
+              <div class="stat-label">Cached tracks</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-value" id="cacheSize">0 KB</div>
+              <div class="stat-label">Disk footprint</div>
+            </div>
+          </div>
+          <div class="cache-path" id="cachePath">—</div>
+          <div class="btn-row">
+            <button class="btn" id="openCacheBtn">Open Cache Folder</button>
+            <button class="btn danger" id="clearCacheBtn">Clear Cache</button>
+          </div>
+        </div>
+
+        <div class="card log-card">
+          <div class="card-title-row">
+            <span class="card-title">Live Activity Log</span>
+            <button class="btn" id="copyLogsBtn">Copy Logs</button>
+          </div>
+          <div class="log-box" id="logBox">Waiting for daemon logs...</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script>/*__SCRIPT__*/</script>
+</body>
+</html>
