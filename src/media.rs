@@ -146,7 +146,7 @@ impl SmtcReader {
 
         let raw_artist = props.Artist()?.to_string();
         let raw_album = props.AlbumTitle()?.to_string();
-        let album_artist = props.AlbumArtist()?.to_string().trim().to_string();
+        let album_artist = normalize_album_artist(&props.AlbumArtist()?.to_string());
         let (artist, album) = normalize_artist_and_album(&raw_artist, &raw_album);
 
         let timeline_props = session.GetTimelineProperties()?;
@@ -220,6 +220,16 @@ fn normalize_artist_and_album(raw_artist: &str, raw_album: &str) -> (String, Str
     }
 
     (artist.to_string(), album.to_string())
+}
+
+fn normalize_album_artist(raw_album_artist: &str) -> String {
+    let trimmed = raw_album_artist.trim();
+    for sep in [" \u{2014} ", " \u{2013} "] {
+        if let Some((artist, _)) = trimmed.split_once(sep) {
+            return artist.trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 fn timeline_from_ticks(
@@ -310,5 +320,14 @@ mod tests {
         assert_eq!(format_mm_ss(0), "00:00");
         assert_eq!(format_mm_ss(65), "01:05");
         assert_eq!(format_mm_ss(239), "03:59");
+    }
+
+    #[test]
+    fn normalizes_em_dash_album_artist() {
+        assert_eq!(
+            normalize_album_artist("Visino Bianco \u{2014} GIOVANE K - Single"),
+            "Visino Bianco"
+        );
+        assert_eq!(normalize_album_artist("Daft Punk"), "Daft Punk");
     }
 }
