@@ -4,33 +4,50 @@ mod autostart;
 mod cache;
 mod config;
 mod discord;
+mod gui;
 mod instance;
 mod itunes;
 mod media;
 mod tray;
+mod ui_bridge;
 
 use std::env;
 use std::process::ExitCode;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cache::MetadataCache;
-use config::AppConfig;
+use cache::{CacheStats, MetadataCache};
+use config::{AppConfig, UserSettings};
 use discord::{
-    DiscordPresence, IpcReply, PresenceScheduler, SchedulerDecision, build_presence_payload,
+    DiscordPresence, IpcReply, PRESENCE_COOLDOWN_MS, PresenceScheduler, SchedulerDecision,
+    build_presence_payload,
 };
 use instance::SingleInstanceGuard;
 use itunes::{ItunesClient, LookupOutcome};
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
 use tray::{TrayNotifier, TrayStatusUpdate, WorkerCommand, format_tooltip};
+use ui_bridge::{UiBridgeServer, UiSnapshot, UiTrackSnapshot, push_log};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    // Lightweight on-demand WebView2 dashboard subprocess (zero RAM when closed).
+    if args.iter().any(|arg| arg == "--gui") {
+        return match gui::run_gui() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("GUI error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     println!("Apple Music Rich Presence v{}", env!("CARGO_PKG_VERSION"));
 
-    let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match AppConfig::load() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -39,8 +56,12 @@ fn main() -> ExitCode {
         }
     };
 
+    let settings = UserSettings::load();
     println!("Configuration loaded successfully.");
-    println!("Discord Application ID: {}", cfg.discord_app_id);
+    println!(
+        "Discord Application ID: {}",
+        settings.effective_discord_app_id(&cfg.discord_app_id)
+    );
 
     if let Some(pos) = args.iter().position(|arg| arg == "--lookup") {
         let lookup_args = &args[pos + 1..];
@@ -118,10 +139,10 @@ fn main() -> ExitCode {
     let debug = args.iter().any(|arg| arg == "--debug");
     let no_tray = args.iter().any(|arg| arg == "--no-tray");
     if no_tray {
-        return run_worker_loop(cfg, debug, None, None);
+        return run_worker_loop(cfg, settings, debug, None, None, None);
     }
 
-    let _guard = match SingleInstanceGuard::acquire() {
+    let _guard = match SingleInstanceGuard::acquire_daemon() {
         Ok(Some(guard)) => guard,
         Ok(None) => {
             println!("Apple Music Rich Presence is already running.");
@@ -133,12 +154,59 @@ fn main() -> ExitCode {
         }
     };
 
-    let cache_dir = config::cache_directory(&MetadataCache::default_path());
-    match tray::run_tray(cache_dir, move |cmd_rx, notifier| {
-        thread::spawn(move || {
-            let _ = run_worker_loop(cfg, debug, Some(cmd_rx), Some(notifier));
-        })
-    }) {
+    let cache_path = MetadataCache::default_path();
+    let cache_dir = config::cache_directory(&cache_path);
+    let initial_snapshot = UiSnapshot {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        effective_app_id: settings.effective_discord_app_id(&cfg.discord_app_id),
+        default_app_id: cfg.discord_app_id.clone(),
+        settings: settings.clone(),
+        autostart: autostart::is_enabled(),
+        apple_music_status: "Idle".to_string(),
+        track: None,
+        discord_connected: false,
+        discord_status_label: "Discord: Connecting...".to_string(),
+        sync_status: "Starting".to_string(),
+        cache: CacheStats {
+            entry_count: 0,
+            file_size_bytes: 0,
+            path: cache_path.display().to_string(),
+        },
+        logs: vec!["Daemon started".to_string()],
+    };
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
+    let bridge = match UiBridgeServer::start(initial_snapshot, cmd_tx.clone(), cache_dir.clone()) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("Failed to start local UI bridge: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let ui_state = bridge.state_handle();
+    let gui_endpoint = (bridge.port(), bridge.token().to_string());
+    let initial_enabled = settings.enabled;
+
+    match tray::run_tray(
+        cache_dir,
+        gui_endpoint,
+        initial_enabled,
+        cmd_tx,
+        cmd_rx,
+        move |worker_rx, notifier| {
+            thread::spawn(move || {
+                let _ = run_worker_loop(
+                    cfg,
+                    settings,
+                    debug,
+                    Some(worker_rx),
+                    Some(notifier),
+                    Some(ui_state),
+                );
+            })
+        },
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("System Tray error: {err}");
@@ -147,37 +215,69 @@ fn main() -> ExitCode {
     }
 }
 
+fn emit_log(ui_state: Option<&Arc<Mutex<UiSnapshot>>>, line: String, is_err: bool) {
+    if is_err {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+
+    if let Some(state) = ui_state
+        && let Ok(mut snap) = state.lock()
+    {
+        push_log(&mut snap.logs, line);
+    }
+}
+
 fn run_worker_loop(
     cfg: AppConfig,
+    mut settings: UserSettings,
     debug: bool,
     cmd_rx: Option<Receiver<WorkerCommand>>,
     notifier: Option<TrayNotifier>,
+    ui_state: Option<Arc<Mutex<UiSnapshot>>>,
 ) -> ExitCode {
     let mut itunes = match ItunesClient::new() {
         Ok(client) => client,
         Err(err) => {
-            eprintln!("Failed to initialize iTunes API client: {err}");
+            emit_log(
+                ui_state.as_ref(),
+                format!("Failed to initialize iTunes API client: {err}"),
+                true,
+            );
             if let Some(n) = &notifier {
                 n.send(TrayStatusUpdate {
                     track_label: "Error: iTunes client failed".to_string(),
                     discord_label: "Discord: Stopped".to_string(),
                     tooltip: format_tooltip("Initialization error", false),
+                    rpc_enabled: settings.enabled,
+                    autostart_enabled: autostart::is_enabled(),
                 });
             }
             return ExitCode::FAILURE;
         }
     };
-    println!("Metadata cache: {}", itunes.cache_path().display());
+    emit_log(
+        ui_state.as_ref(),
+        format!("Metadata cache: {}", itunes.cache_path().display()),
+        false,
+    );
 
     let reader = match SmtcReader::new() {
         Ok(reader) => reader,
         Err(err) => {
-            eprintln!("Failed to initialize Windows SMTC reader: {err}");
+            emit_log(
+                ui_state.as_ref(),
+                format!("Failed to initialize Windows SMTC reader: {err}"),
+                true,
+            );
             if let Some(n) = &notifier {
                 n.send(TrayStatusUpdate {
                     track_label: "Error: Windows SMTC failed".to_string(),
                     discord_label: "Discord: Stopped".to_string(),
                     tooltip: format_tooltip("SMTC error", false),
+                    rpc_enabled: settings.enabled,
+                    autostart_enabled: autostart::is_enabled(),
                 });
             }
             return ExitCode::FAILURE;
@@ -186,25 +286,38 @@ fn run_worker_loop(
 
     let app_started_at = now_unix_secs();
     let mono_start = Instant::now();
-    let mut discord = DiscordPresence::new(cfg.discord_app_id);
+    let initial_app_id = settings.effective_discord_app_id(&cfg.discord_app_id);
+    let mut discord = DiscordPresence::new(initial_app_id);
     match discord.try_connect() {
-        Ok(()) => println!(
-            "{} [IPC] Connected to Discord IPC.",
-            log_prefix(app_started_at, now_unix_secs())
+        Ok(()) => emit_log(
+            ui_state.as_ref(),
+            format!(
+                "{} [IPC] Connected to Discord IPC.",
+                log_prefix(app_started_at, now_unix_secs())
+            ),
+            false,
         ),
-        Err(err) => println!(
-            "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
-            log_prefix(app_started_at, now_unix_secs())
+        Err(err) => emit_log(
+            ui_state.as_ref(),
+            format!(
+                "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
+                log_prefix(app_started_at, now_unix_secs())
+            ),
+            false,
         ),
     }
 
-    println!(
-        "{} Watching Apple Music via Windows SMTC (Ctrl+C to stop)...",
-        log_prefix(app_started_at, now_unix_secs())
+    emit_log(
+        ui_state.as_ref(),
+        format!(
+            "{} Watching Apple Music via Windows SMTC (Ctrl+C to stop)...",
+            log_prefix(app_started_at, now_unix_secs())
+        ),
+        false,
     );
 
-    let mut rpc_enabled = true;
-    let mut scheduler = PresenceScheduler::new();
+    let mut scheduler =
+        PresenceScheduler::with_timings(settings.debounce_secs * 1_000, PRESENCE_COOLDOWN_MS);
     let mut last_state: Option<(String, String, String, PlaybackStatus)> = None;
     let mut last_track_key: Option<(String, String, String)> = None;
     let mut last_timeline_key: Option<Option<(u64, u64, Option<i64>)>> = None;
@@ -215,12 +328,15 @@ fn run_worker_loop(
     let mut announced_idle = false;
     let mut track_started_at = app_started_at;
     let mut paused_at: Option<i64> = None;
+    let mut sync_status: String;
 
     loop {
         let now = now_unix_secs();
         let now_ms = mono_start.elapsed().as_millis() as u64;
         let prefix = log_prefix(app_started_at, now);
         let mut tray_track_text = "Idle".to_string();
+        let mut apple_music_status = "Idle".to_string();
+        let mut ui_track: Option<UiTrackSnapshot> = None;
 
         match reader.current_apple_music_track() {
             Ok(Some(track)) => {
@@ -237,6 +353,7 @@ fn run_worker_loop(
                     .as_ref()
                     .map(|tl| (tl.position_secs, tl.duration_secs, tl.last_updated_unix_secs));
 
+                apple_music_status = status.to_string();
                 tray_track_text = format!("{status}: {title} — {artist}");
 
                 if last_track_key.as_ref() != Some(&current_track_key) {
@@ -258,35 +375,95 @@ fn run_worker_loop(
 
                 if last_state.as_ref() != Some(&current_state) {
                     print_track(&track, last_lookup.as_ref());
+                    emit_log(
+                        ui_state.as_ref(),
+                        format!("{prefix} [SMTC] {status}: {title} — {artist}"),
+                        false,
+                    );
                     last_state = Some(current_state);
                     last_timeline_key = Some(current_timeline_key);
                     announced_idle = false;
                 } else if last_timeline_key.as_ref() != Some(&current_timeline_key) {
                     if debug {
                         match current_timeline_key {
-                            Some((pos, dur, updated)) => println!(
-                                "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
-                                format_mm_ss(pos),
-                                format_mm_ss(dur)
+                            Some((pos, dur, updated)) => emit_log(
+                                ui_state.as_ref(),
+                                format!(
+                                    "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
+                                    format_mm_ss(pos),
+                                    format_mm_ss(dur)
+                                ),
+                                false,
                             ),
-                            None => println!("{prefix} [SMTC] timeline changed: unavailable"),
+                            None => emit_log(
+                                ui_state.as_ref(),
+                                format!("{prefix} [SMTC] timeline changed: unavailable"),
+                                false,
+                            ),
                         }
                     }
                     last_timeline_key = Some(current_timeline_key);
                 }
 
                 let metadata = last_lookup.as_ref().and_then(|o| o.metadata.as_ref());
-                let desired_payload = if rpc_enabled {
-                    build_presence_payload(&track, metadata, track_started_at, now)
+                let desired_payload = if settings.enabled {
+                    build_presence_payload(
+                        &track,
+                        metadata,
+                        track_started_at,
+                        now,
+                        settings.display_style,
+                        settings.show_button,
+                    )
                 } else {
                     None
                 };
+
+                let (position_secs, duration_secs, started_at_unix_secs, ends_at_unix_secs) =
+                    if let Some(payload) = &desired_payload {
+                        if let Some((start, end)) = payload.timestamps {
+                            let pos = now.saturating_sub(start).max(0) as u64;
+                            let dur = end.saturating_sub(start).max(0) as u64;
+                            (Some(pos.min(dur)), Some(dur), Some(start), Some(end))
+                        } else {
+                            (None, metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)), None, None)
+                        }
+                    } else if let Some(tl) = &track.timeline {
+                        (Some(tl.position_secs), Some(tl.duration_secs), None, None)
+                    } else {
+                        (None, metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)), None, None)
+                    };
+
+                let metadata_source = match &last_lookup {
+                    Some(outcome) if outcome.from_cache => "Local cache".to_string(),
+                    Some(_) => "iTunes API".to_string(),
+                    None => "SMTC only".to_string(),
+                };
+
+                ui_track = Some(UiTrackSnapshot {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    album: track.album.clone(),
+                    artwork_url: metadata.and_then(|m| m.artwork_url.clone()),
+                    track_url: metadata.and_then(|m| m.track_url.clone()),
+                    metadata_source,
+                    position_secs,
+                    duration_secs,
+                    started_at_unix_secs,
+                    ends_at_unix_secs,
+                    is_playing: status == PlaybackStatus::Playing,
+                });
+
                 let force_resync = desired_payload.is_some() && !discord.is_connected();
                 scheduler.observe(desired_payload, now_ms, force_resync);
             }
             Ok(None) => {
                 if !announced_idle {
-                    println!("{prefix} No active Apple Music playback detected.");
+                    emit_log(
+                        ui_state.as_ref(),
+                        format!("{prefix} No active Apple Music playback detected."),
+                        false,
+                    );
                     last_state = None;
                     last_track_key = None;
                     last_timeline_key = None;
@@ -299,13 +476,24 @@ fn run_worker_loop(
                 scheduler.observe(None, now_ms, false);
             }
             Err(err) => {
-                eprintln!("{prefix} [SMTC ERR] read error: {err}");
+                emit_log(
+                    ui_state.as_ref(),
+                    format!("{prefix} [SMTC ERR] read error: {err}"),
+                    true,
+                );
             }
         }
 
         match scheduler.poll_ready(now_ms) {
             SchedulerDecision::Idle => {
                 wait_logged_key = None;
+                if !settings.enabled {
+                    sync_status = "Disabled".to_string();
+                } else if ui_track.as_ref().is_some_and(|t| t.is_playing) {
+                    sync_status = "Synced".to_string();
+                } else {
+                    sync_status = "Idle".to_string();
+                }
             }
             SchedulerDecision::Wait {
                 target,
@@ -321,10 +509,19 @@ fn run_worker_loop(
                 } else {
                     "Discord cooldown"
                 };
+                let wait_secs = remaining_ms.div_ceil(1_000);
+                sync_status = if waiting_for_debounce {
+                    format!("Debounce ({wait_secs}s)")
+                } else {
+                    format!("Cooldown ({wait_secs}s)")
+                };
                 let key = format!("{reason}:{label}");
                 if wait_logged_key.as_deref() != Some(key.as_str()) {
-                    let wait_secs = remaining_ms.div_ceil(1_000);
-                    println!("{prefix} [IPC WAIT] {reason} (~{wait_secs}s left) for \"{label}\"");
+                    emit_log(
+                        ui_state.as_ref(),
+                        format!("{prefix} [IPC WAIT] {reason} (~{wait_secs}s left) for \"{label}\""),
+                        false,
+                    );
                     wait_logged_key = Some(key);
                 }
             }
@@ -335,24 +532,31 @@ fn run_worker_loop(
                     .seconds_since_last_send(now)
                     .map(|s| format!("{s}s"))
                     .unwrap_or_else(|| "never".to_string());
-                println!(
-                    "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\" ts={:?} img={} btn={}",
-                    payload.details,
-                    payload.state,
-                    payload.timestamps,
-                    payload.large_image.is_some(),
-                    payload.button.is_some()
+                emit_log(
+                    ui_state.as_ref(),
+                    format!(
+                        "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\"",
+                        payload.details, payload.state
+                    ),
+                    false,
                 );
                 match discord.set_presence(&payload) {
                     Ok(reply) => {
-                        print_ipc_reply(&prefix, "OK", &reply, debug);
+                        let line = format_ipc_reply(&prefix, "OK", &reply, debug);
+                        emit_log(ui_state.as_ref(), line, false);
                         scheduler.mark_sent(Some(payload), now_ms);
+                        sync_status = "Synced".to_string();
                         discord_waiting_logged = false;
                     }
                     Err(err) => {
                         scheduler.reset_sent_state();
+                        sync_status = "Waiting for Discord".to_string();
                         if !discord_waiting_logged {
-                            eprintln!("{prefix} [IPC ERR] SET_ACTIVITY failed: {err}");
+                            emit_log(
+                                ui_state.as_ref(),
+                                format!("{prefix} [IPC ERR] SET_ACTIVITY failed: {err}"),
+                                true,
+                            );
                             discord_waiting_logged = true;
                         }
                     }
@@ -365,31 +569,69 @@ fn run_worker_loop(
                         .seconds_since_last_send(now)
                         .map(|s| format!("{s}s"))
                         .unwrap_or_else(|| "never".to_string());
-                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                    emit_log(
+                        ui_state.as_ref(),
+                        format!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})"),
+                        false,
+                    );
                     match discord.clear_presence() {
-                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
-                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
-                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                        Ok(Some(reply)) => {
+                            let line = format_ipc_reply(&prefix, "CLEAR OK", &reply, debug);
+                            emit_log(ui_state.as_ref(), line, false);
+                        }
+                        Ok(None) => emit_log(
+                            ui_state.as_ref(),
+                            format!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                            false,
+                        ),
+                        Err(err) => emit_log(
+                            ui_state.as_ref(),
+                            format!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                            true,
+                        ),
                     }
                     scheduler.mark_sent(None, now_ms);
                 } else {
                     scheduler.mark_cleared_without_ipc();
                 }
+                sync_status = if settings.enabled {
+                    "Idle".to_string()
+                } else {
+                    "Disabled".to_string()
+                };
             }
         }
 
+        let autostart_enabled = autostart::is_enabled();
+        let discord_label = if !settings.enabled {
+            "Discord: Paused (disabled)".to_string()
+        } else if discord.is_connected() {
+            "Discord: Connected".to_string()
+        } else {
+            "Discord: Waiting for Discord...".to_string()
+        };
+
+        if let Some(state) = &ui_state
+            && let Ok(mut snap) = state.lock()
+        {
+            snap.settings = settings.clone();
+            snap.effective_app_id = settings.effective_discord_app_id(&cfg.discord_app_id);
+            snap.autostart = autostart_enabled;
+            snap.apple_music_status = apple_music_status;
+            snap.track = ui_track;
+            snap.discord_connected = discord.is_connected();
+            snap.discord_status_label = discord_label.clone();
+            snap.sync_status = sync_status.clone();
+            snap.cache = itunes.cache_stats();
+        }
+
         if let Some(notifier) = &notifier {
-            let discord_label = if !rpc_enabled {
-                "Discord: Paused (disabled)".to_string()
-            } else if discord.is_connected() {
-                "Discord: Connected".to_string()
-            } else {
-                "Discord: Waiting for Discord...".to_string()
-            };
             let update = TrayStatusUpdate {
                 track_label: format!("Now playing: {tray_track_text}"),
                 discord_label,
-                tooltip: format_tooltip(&tray_track_text, rpc_enabled),
+                tooltip: format_tooltip(&tray_track_text, settings.enabled),
+                rpc_enabled: settings.enabled,
+                autostart_enabled,
             };
             if last_tray_update.as_ref() != Some(&update) {
                 notifier.send(update.clone());
@@ -407,12 +649,15 @@ fn run_worker_loop(
                 if !handle_worker_command(
                     cmd,
                     &prefix,
-                    &mut rpc_enabled,
+                    &cfg,
+                    &mut settings,
                     &mut itunes,
+                    &mut discord,
                     &mut last_track_key,
                     &mut last_lookup,
                     &mut scheduler,
                     &mut wait_logged_key,
+                    ui_state.as_ref(),
                 ) {
                     break;
                 }
@@ -420,12 +665,15 @@ fn run_worker_loop(
                     if !handle_worker_command(
                         next_cmd,
                         &prefix,
-                        &mut rpc_enabled,
+                        &cfg,
+                        &mut settings,
                         &mut itunes,
+                        &mut discord,
                         &mut last_track_key,
                         &mut last_lookup,
                         &mut scheduler,
                         &mut wait_logged_key,
+                        ui_state.as_ref(),
                     ) {
                         return ExitCode::SUCCESS;
                     }
@@ -436,9 +684,13 @@ fn run_worker_loop(
         }
     }
 
-    println!(
-        "{} Shutting down cleanly...",
-        log_prefix(app_started_at, now_unix_secs())
+    emit_log(
+        ui_state.as_ref(),
+        format!(
+            "{} Shutting down cleanly...",
+            log_prefix(app_started_at, now_unix_secs())
+        ),
+        false,
     );
     ExitCode::SUCCESS
 }
@@ -447,64 +699,136 @@ fn run_worker_loop(
 fn handle_worker_command(
     cmd: WorkerCommand,
     prefix: &str,
-    rpc_enabled: &mut bool,
+    cfg: &AppConfig,
+    settings: &mut UserSettings,
     itunes: &mut ItunesClient,
+    discord: &mut DiscordPresence,
     last_track_key: &mut Option<(String, String, String)>,
     last_lookup: &mut Option<LookupOutcome>,
     scheduler: &mut PresenceScheduler,
     wait_logged_key: &mut Option<String>,
+    ui_state: Option<&Arc<Mutex<UiSnapshot>>>,
 ) -> bool {
+    let mut persist = false;
+
     match cmd {
         WorkerCommand::SetEnabled(enabled) => {
-            *rpc_enabled = enabled;
+            settings.enabled = enabled;
+            persist = true;
             *wait_logged_key = None;
             if enabled {
                 scheduler.reset_sent_state();
-                println!("{prefix} [TRAY] Rich Presence enabled.");
+                emit_log(ui_state, format!("{prefix} [UI] Rich Presence enabled."), false);
             } else {
-                println!("{prefix} [TRAY] Rich Presence disabled.");
+                emit_log(ui_state, format!("{prefix} [UI] Rich Presence disabled."), false);
             }
-            true
+        }
+        WorkerCommand::SetTheme(theme) => {
+            settings.theme = theme;
+            persist = true;
+            emit_log(ui_state, format!("{prefix} [UI] Theme set to {theme:?}."), false);
+        }
+        WorkerCommand::SetDisplayStyle(display_style) => {
+            settings.display_style = display_style;
+            persist = true;
+            scheduler.reset_sent_state();
+            *wait_logged_key = None;
+            emit_log(
+                ui_state,
+                format!("{prefix} [UI] Discord display style set to {display_style:?}."),
+                false,
+            );
+        }
+        WorkerCommand::SetShowButton(show_button) => {
+            settings.show_button = show_button;
+            persist = true;
+            scheduler.reset_sent_state();
+            *wait_logged_key = None;
+            emit_log(
+                ui_state,
+                format!("{prefix} [UI] Show Apple Music button: {show_button}."),
+                false,
+            );
+        }
+        WorkerCommand::SetDebounceSecs(secs) => {
+            settings.debounce_secs = secs;
+            persist = true;
+            scheduler.set_debounce_ms(secs * 1_000);
+            emit_log(
+                ui_state,
+                format!("{prefix} [UI] Skip debounce set to {secs}s."),
+                false,
+            );
+        }
+        WorkerCommand::SetDiscordAppId(app_id) => {
+            settings.discord_app_id = app_id;
+            persist = true;
+            let effective = settings.effective_discord_app_id(&cfg.discord_app_id);
+            discord.set_app_id(effective.clone());
+            scheduler.reset_sent_state();
+            *wait_logged_key = None;
+            emit_log(
+                ui_state,
+                format!("{prefix} [UI] Discord Application ID updated ({effective})."),
+                false,
+            );
         }
         WorkerCommand::ClearCache => {
             match itunes.clear_cache() {
-                Ok(()) => println!("{prefix} [TRAY] Metadata cache cleared."),
-                Err(err) => eprintln!("{prefix} [TRAY ERR] failed to clear cache: {err}"),
+                Ok(()) => emit_log(
+                    ui_state,
+                    format!("{prefix} [UI] Metadata cache cleared."),
+                    false,
+                ),
+                Err(err) => emit_log(
+                    ui_state,
+                    format!("{prefix} [UI ERR] failed to clear cache: {err}"),
+                    true,
+                ),
             }
             *last_track_key = None;
             *last_lookup = None;
             scheduler.reset_sent_state();
             *wait_logged_key = None;
-            true
         }
         WorkerCommand::Shutdown => {
-            println!("{prefix} [TRAY] Quit requested.");
-            false
+            emit_log(ui_state, format!("{prefix} [TRAY] Quit requested."), false);
+            return false;
         }
     }
+
+    if persist && let Err(err) = settings.save() {
+        emit_log(
+            ui_state,
+            format!("{prefix} [CFG ERR] failed to save settings: {err}"),
+            true,
+        );
+    }
+
+    true
 }
 
 fn log_prefix(started_at: i64, now: i64) -> String {
     format!("[+{:04}s | unix={now}]", now.saturating_sub(started_at))
 }
 
-fn print_ipc_reply(prefix: &str, label: &str, reply: &IpcReply, debug: bool) {
+fn format_ipc_reply(prefix: &str, label: &str, reply: &IpcReply, debug: bool) -> String {
     if debug {
-        println!(
+        format!(
             "{prefix} [IPC <-] {label} ({}ms) op={} cmd={} evt={} | raw={}",
             reply.elapsed_ms,
             reply.opcode,
             reply.cmd.as_deref().unwrap_or("none"),
             reply.evt.as_deref().unwrap_or("null"),
             reply.raw_json
-        );
+        )
     } else {
         let details = reply.echoed_details.as_deref().unwrap_or("none");
-        println!(
+        format!(
             "{prefix} [IPC <-] {label} ({}ms) evt={} details={details}",
             reply.elapsed_ms,
             reply.evt.as_deref().unwrap_or("null")
-        );
+        )
     }
 }
 
