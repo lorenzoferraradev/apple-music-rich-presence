@@ -6,7 +6,7 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 
-use crate::cache::{MetadataCache, TrackMetadata};
+use crate::cache::{CacheStats, MetadataCache, TrackMetadata};
 
 const ITUNES_SEARCH_URL: &str = "https://itunes.apple.com/search";
 const ITUNES_LOOKUP_URL: &str = "https://itunes.apple.com/lookup";
@@ -96,6 +96,10 @@ impl ItunesClient {
 
     pub fn clear_cache(&mut self) -> std::io::Result<()> {
         self.cache.clear()
+    }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
     }
 
     /// Looks up high-resolution artwork and an Apple Music link for a track.
