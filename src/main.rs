@@ -96,6 +96,7 @@ fn main() -> ExitCode {
         };
     }
 
+    let debug = args.iter().any(|arg| arg == "--debug");
     let app_started_at = now_unix_secs();
     let mut discord = DiscordPresence::new(cfg.discord_app_id);
     match discord.try_connect() {
@@ -118,7 +119,7 @@ fn main() -> ExitCode {
     let mut last_timeline_key: Option<Option<(u64, u64, Option<i64>)>> = None;
     let mut last_lookup: Option<LookupOutcome> = None;
     let mut last_sent_payload: Option<PresencePayload> = None;
-    let mut defer_logged_for: Option<String> = None;
+    let mut defer_logged_key: Option<String> = None;
     let mut discord_waiting_logged = false;
     let mut announced_idle = false;
     let mut track_started_at = app_started_at;
@@ -148,7 +149,7 @@ fn main() -> ExitCode {
                     last_track_key = Some(current_track_key);
                     last_timeline_key = None;
                     last_sent_payload = None;
-                    defer_logged_for = None;
+                    defer_logged_key = None;
                     track_started_at = now;
                     paused_at = None;
                 }
@@ -167,13 +168,15 @@ fn main() -> ExitCode {
                     last_timeline_key = Some(current_timeline_key);
                     announced_idle = false;
                 } else if last_timeline_key.as_ref() != Some(&current_timeline_key) {
-                    match current_timeline_key {
-                        Some((pos, dur, updated)) => println!(
-                            "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
-                            format_mm_ss(pos),
-                            format_mm_ss(dur)
-                        ),
-                        None => println!("{prefix} [SMTC] timeline changed: unavailable"),
+                    if debug {
+                        match current_timeline_key {
+                            Some((pos, dur, updated)) => println!(
+                                "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
+                                format_mm_ss(pos),
+                                format_mm_ss(dur)
+                            ),
+                            None => println!("{prefix} [SMTC] timeline changed: unavailable"),
+                        }
                     }
                     last_timeline_key = Some(current_timeline_key);
                 }
@@ -187,15 +190,16 @@ fn main() -> ExitCode {
                         .is_some_and(|prev| prev.is_equivalent(&payload));
                     if !discord.is_connected() || changed {
                         if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
-                            if defer_logged_for.as_deref() != Some(payload.details.as_str()) {
+                            let key = format!("set:{}", payload.details);
+                            if defer_logged_key.as_deref() != Some(key.as_str()) {
                                 println!(
-                                    "{prefix} [IPC DEFER] rate-limited locally (~{wait_secs}s left) for \"{}\"",
+                                    "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued \"{}\"",
                                     payload.details
                                 );
-                                defer_logged_for = Some(payload.details.clone());
+                                defer_logged_key = Some(key);
                             }
                         } else {
-                            defer_logged_for = None;
+                            defer_logged_key = None;
                             let since_last = discord
                                 .seconds_since_last_send(now)
                                 .map(|s| format!("{s}s"))
@@ -210,7 +214,7 @@ fn main() -> ExitCode {
                             );
                             match discord.set_presence(&payload) {
                                 Ok(reply) => {
-                                    print_ipc_reply(&prefix, "OK", &reply);
+                                    print_ipc_reply(&prefix, "OK", &reply, debug);
                                     last_sent_payload = Some(payload);
                                     discord_waiting_logged = false;
                                 }
@@ -227,33 +231,52 @@ fn main() -> ExitCode {
                         }
                     }
                 } else if last_sent_payload.is_some() || discord.has_active_presence() {
-                    let since_last = discord
-                        .seconds_since_last_send(now)
-                        .map(|s| format!("{s}s"))
-                        .unwrap_or_else(|| "never".to_string());
-                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
-                    match discord.clear_presence() {
-                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply),
-                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
-                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                    if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
+                        if defer_logged_key.as_deref() != Some("clear") {
+                            println!(
+                                "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued clear"
+                            );
+                            defer_logged_key = Some("clear".to_string());
+                        }
+                    } else {
+                        let since_last = discord
+                            .seconds_since_last_send(now)
+                            .map(|s| format!("{s}s"))
+                            .unwrap_or_else(|| "never".to_string());
+                        println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                        match discord.clear_presence() {
+                            Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
+                            Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                            Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                        }
+                        last_sent_payload = None;
+                        defer_logged_key = None;
                     }
-                    last_sent_payload = None;
-                    defer_logged_for = None;
                 }
             }
             Ok(None) => {
                 if last_sent_payload.is_some() || discord.has_active_presence() {
-                    let since_last = discord
-                        .seconds_since_last_send(now)
-                        .map(|s| format!("{s}s"))
-                        .unwrap_or_else(|| "never".to_string());
-                    println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
-                    match discord.clear_presence() {
-                        Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply),
-                        Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
-                        Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                    if let Some(wait_secs) = discord.rate_limit_remaining_secs(now) {
+                        if defer_logged_key.as_deref() != Some("clear") {
+                            println!(
+                                "{prefix} [IPC DEFER] Discord cooldown (~{wait_secs}s left), queued clear"
+                            );
+                            defer_logged_key = Some("clear".to_string());
+                        }
+                    } else {
+                        let since_last = discord
+                            .seconds_since_last_send(now)
+                            .map(|s| format!("{s}s"))
+                            .unwrap_or_else(|| "never".to_string());
+                        println!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})");
+                        match discord.clear_presence() {
+                            Ok(Some(reply)) => print_ipc_reply(&prefix, "CLEAR OK", &reply, debug),
+                            Ok(None) => println!("{prefix} [IPC <-] CLEAR skipped (not active)"),
+                            Err(err) => eprintln!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
+                        }
+                        last_sent_payload = None;
+                        defer_logged_key = None;
                     }
-                    last_sent_payload = None;
                 }
 
                 if !announced_idle {
@@ -262,7 +285,7 @@ fn main() -> ExitCode {
                     last_track_key = None;
                     last_timeline_key = None;
                     last_lookup = None;
-                    defer_logged_for = None;
+                    defer_logged_key = None;
                     paused_at = None;
                     announced_idle = true;
                 }
@@ -280,15 +303,24 @@ fn log_prefix(started_at: i64, now: i64) -> String {
     format!("[+{:04}s | unix={now}]", now.saturating_sub(started_at))
 }
 
-fn print_ipc_reply(prefix: &str, label: &str, reply: &IpcReply) {
-    println!(
-        "{prefix} [IPC <-] {label} ({}ms) op={} cmd={} evt={} | raw={}",
-        reply.elapsed_ms,
-        reply.opcode,
-        reply.cmd.as_deref().unwrap_or("none"),
-        reply.evt.as_deref().unwrap_or("null"),
-        reply.raw_json
-    );
+fn print_ipc_reply(prefix: &str, label: &str, reply: &IpcReply, debug: bool) {
+    if debug {
+        println!(
+            "{prefix} [IPC <-] {label} ({}ms) op={} cmd={} evt={} | raw={}",
+            reply.elapsed_ms,
+            reply.opcode,
+            reply.cmd.as_deref().unwrap_or("none"),
+            reply.evt.as_deref().unwrap_or("null"),
+            reply.raw_json
+        );
+    } else {
+        let details = reply.echoed_details.as_deref().unwrap_or("none");
+        println!(
+            "{prefix} [IPC <-] {label} ({}ms) evt={} details={details}",
+            reply.elapsed_ms,
+            reply.evt.as_deref().unwrap_or("null")
+        );
+    }
 }
 
 fn now_unix_secs() -> i64 {
