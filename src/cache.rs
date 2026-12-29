@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const FOUND_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const NOT_FOUND_TTL_SECS: u64 = 6 * 60 * 60;
 
