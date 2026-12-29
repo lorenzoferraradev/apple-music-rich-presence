@@ -16,6 +16,7 @@ const MAX_DISCORD_TEXT_LEN: usize = 128;
 const BUTTON_LABEL: &str = "Listen on Apple Music";
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
+#[cfg(test)]
 pub const PRESENCE_DEBOUNCE_MS: u64 = 2_000;
 pub const PRESENCE_COOLDOWN_MS: u64 = 16_000;
 
@@ -102,6 +103,7 @@ pub struct PresenceScheduler {
 }
 
 impl PresenceScheduler {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::with_timings(PRESENCE_DEBOUNCE_MS, PRESENCE_COOLDOWN_MS)
     }
