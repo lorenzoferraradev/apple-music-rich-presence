@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LOG_RETENTION_DAYS: i64 = 7;
@@ -27,6 +27,34 @@ impl FileLogger {
 
     pub fn log(&mut self, line: &str) {
         self.log_at_unix_secs(line, now_unix_secs());
+    }
+
+    pub fn total_size_bytes(&self) -> u64 {
+        log_dir_size_bytes(&self.logs_dir)
+    }
+
+    pub fn clear_logs(&mut self) -> io::Result<()> {
+        let entries = match fs::read_dir(&self.logs_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if file_name.ends_with(".log") {
+                fs::remove_file(path)?;
+            }
+        }
+
+        Ok(())
     }
 
     pub fn log_at_unix_secs(&mut self, line: &str, unix_secs: u64) {
@@ -94,6 +122,24 @@ impl FileLogger {
             }
         }
     }
+}
+
+/// Returns the combined byte size of all `.log` files inside `logs_dir`.
+pub fn log_dir_size_bytes(logs_dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(logs_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !path.is_file() || !name.ends_with(".log") {
+                return None;
+            }
+            fs::metadata(&path).ok().map(|m| m.len())
+        })
+        .sum()
 }
 
 fn now_unix_secs() -> u64 {
@@ -248,6 +294,34 @@ mod tests {
 
         let content = fs::read_to_string(&today).unwrap();
         assert!(content.contains("[2026-12-30 10:20:30Z] hello world\n"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn computes_log_dir_size_and_clears_only_log_files() {
+        let dir = unique_temp_dir("clear");
+        fs::create_dir_all(&dir).unwrap();
+
+        let log_a = dir.join("2026-12-29.log");
+        let log_b = dir.join("2026-12-30.log");
+        let unrelated = dir.join("keep.txt");
+
+        fs::write(&log_a, "12345").unwrap();
+        fs::write(&log_b, "abcdefg").unwrap();
+        fs::write(&unrelated, "ignore-me").unwrap();
+
+        let mut logger = FileLogger {
+            logs_dir: dir.clone(),
+            last_cleanup_day: None,
+        };
+
+        assert_eq!(logger.total_size_bytes(), 12);
+        logger.clear_logs().unwrap();
+        assert_eq!(logger.total_size_bytes(), 0);
+        assert!(!log_a.exists());
+        assert!(!log_b.exists());
+        assert!(unrelated.exists());
 
         let _ = fs::remove_dir_all(dir);
     }

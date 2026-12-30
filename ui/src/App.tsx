@@ -1,5 +1,5 @@
 import { Button, Chip } from "@heroui/react";
-import { Database, Disc3, Minus, Moon, Music2, Settings2, Sun, X } from "lucide-react";
+import { Database, Disc3, Minus, Music2, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -24,7 +24,6 @@ interface ToastState {
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>("now-playing");
   const [snapshot, setSnapshot] = useState<UiSnapshot | null>(null);
-  const [localTheme, setLocalTheme] = useState<ThemeMode>("dark");
   const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -41,7 +40,6 @@ export default function App() {
   }, []);
 
   const applyRootTheme = useCallback((mode: ThemeMode) => {
-    setLocalTheme(mode);
     const root = document.documentElement;
     root.classList.remove("dark", "light");
     root.classList.add(mode);
@@ -153,7 +151,7 @@ export default function App() {
   const navItems: { id: ActiveView; label: string; icon: typeof Music2 }[] = [
     { id: "now-playing", label: "Now Playing", icon: Disc3 },
     { id: "settings", label: "Settings", icon: Settings2 },
-    { id: "cache", label: "Cache", icon: Database },
+    { id: "cache", label: "Cache & Logs", icon: Database },
   ];
 
   const handleTitlebarDrag = (event: MouseEvent<HTMLDivElement>) => {
@@ -217,23 +215,8 @@ export default function App() {
 
       <div className="grid min-h-0 flex-1 grid-cols-[232px_1fr]">
         {/* Sidebar */}
-        <aside className="flex flex-col gap-4 border-r border-border bg-surface-secondary px-3.5 py-4">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-[11px] font-bold tracking-wider text-muted uppercase">
-              Navigation
-            </span>
-            <Button
-              isIconOnly
-              aria-label="Toggle dark or light theme"
-              size="sm"
-              variant="tertiary"
-              onPress={() => handleSetTheme(localTheme === "dark" ? "light" : "dark")}
-            >
-              {localTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
-          </div>
-
-          <nav className="flex flex-1 flex-col gap-1">
+        <aside className="flex flex-col border-r border-border bg-surface-secondary px-3.5 py-4">
+          <nav className="flex flex-1 flex-col justify-end gap-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeView === item.id;
@@ -291,6 +274,10 @@ export default function App() {
               onClearCache={() => {
                 sendBridgeAction({ action: "clear_cache" });
                 showToast("Metadata cache cleared");
+              }}
+              onClearLogs={() => {
+                sendBridgeAction({ action: "clear_logs" });
+                showToast("App logs cleared");
               }}
               onOpenCacheFolder={() => sendBridgeAction({ action: "open_cache_folder" })}
             />

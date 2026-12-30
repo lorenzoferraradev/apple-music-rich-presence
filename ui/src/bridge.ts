@@ -44,6 +44,7 @@ export interface UiSnapshot {
   discord_status_label: string;
   sync_status: string;
   cache: CacheStats;
+  log_size_bytes: number;
 }
 
 export type UiAction =
@@ -57,6 +58,7 @@ export type UiAction =
   | { action: "set_discord_app_id"; app_id: string | null }
   | { action: "open_cache_folder" }
   | { action: "clear_cache" }
+  | { action: "clear_logs" }
   | { action: "open_external_url"; url: string }
   | { action: "open_apple_music"; url: string | null }
   | { action: "window_drag" }

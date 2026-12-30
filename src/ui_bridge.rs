@@ -54,6 +54,7 @@ pub struct UiSnapshot {
     pub discord_status_label: String,
     pub sync_status: String,
     pub cache: CacheStats,
+    pub log_size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +70,7 @@ pub enum UiAction {
     SetDiscordAppId { app_id: Option<String> },
     OpenCacheFolder,
     ClearCache,
+    ClearLogs,
     OpenExternalUrl { url: String },
     OpenAppleMusic { url: Option<String> },
 }
@@ -273,6 +275,13 @@ fn dispatch_action(
             if let Ok(mut s) = shared_state.lock() {
                 s.cache.entry_count = 0;
                 s.cache.file_size_bytes = 0;
+            }
+            snapshot_response(shared_state)
+        }
+        UiAction::ClearLogs => {
+            let _ = cmd_tx.send(WorkerCommand::ClearLogs);
+            if let Ok(mut s) = shared_state.lock() {
+                s.log_size_bytes = 0;
             }
             snapshot_response(shared_state)
         }
@@ -481,6 +490,7 @@ mod tests {
                 file_size_bytes: 2048,
                 path: r"C:\cache\itunes_cache.json".to_string(),
             },
+            log_size_bytes: 512,
         }
     }
 

@@ -34,6 +34,7 @@ pub enum WorkerCommand {
     SetDebounceSecs(u64),
     SetDiscordAppId(Option<String>),
     ClearCache,
+    ClearLogs,
     Shutdown,
 }
 

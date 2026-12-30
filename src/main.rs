@@ -174,6 +174,7 @@ fn main() -> ExitCode {
             file_size_bytes: 0,
             path: cache_path.display().to_string(),
         },
+        log_size_bytes: logger::log_dir_size_bytes(&cache_dir.join("logs")),
     };
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
@@ -704,6 +705,7 @@ fn run_worker_loop(
             snap.discord_status_label = discord_label.clone();
             snap.sync_status = sync_status.clone();
             snap.cache = itunes.cache_stats();
+            snap.log_size_bytes = logger.total_size_bytes();
         }
 
         if let Some(notifier) = &notifier {
@@ -891,6 +893,10 @@ fn handle_worker_command(
             scheduler.reset_sent_state();
             *wait_logged_key = None;
         }
+        WorkerCommand::ClearLogs => match logger.clear_logs() {
+            Ok(()) => println!("{prefix} [UI] Logs cleared."),
+            Err(err) => eprintln!("{prefix} [UI ERR] failed to clear logs: {err}"),
+        },
         WorkerCommand::Shutdown => {
             emit_log(logger, format!("{prefix} [TRAY] Quit requested."), false);
             return false;
