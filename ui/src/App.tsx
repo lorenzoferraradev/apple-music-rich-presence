@@ -215,7 +215,7 @@ export default function App() {
 
       <div className="grid min-h-0 flex-1 grid-cols-[232px_1fr]">
         {/* Sidebar */}
-        <aside className="flex flex-col justify-end border-r border-border bg-surface-secondary px-3.5 py-4">
+        <aside className="flex flex-col justify-center border-r border-border bg-surface-secondary px-3.5 py-4">
           <Tabs
             align="start"
             className="w-full"
