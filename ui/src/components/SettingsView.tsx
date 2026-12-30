@@ -46,8 +46,12 @@ export function SettingsView({
   }, [remoteDebounce]);
 
   return (
-    <Tabs className="w-full" defaultSelectedKey="general" variant="secondary">
-      <Tabs.ListContainer>
+    <Tabs
+      className="flex h-full w-full flex-col gap-[16px]"
+      defaultSelectedKey="general"
+      variant="secondary"
+    >
+      <Tabs.ListContainer className="shrink-0">
         <Tabs.List aria-label="Settings sections">
           <Tabs.Tab id="general">
             General
@@ -60,9 +64,9 @@ export function SettingsView({
         </Tabs.List>
       </Tabs.ListContainer>
 
-      <Tabs.Panel className="p-0" id="general">
-        <Card className="border border-border shadow-surface">
-          <Card.Content className="flex flex-col gap-4">
+      <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="general">
+        <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
+          <Card.Content className="flex flex-1 flex-col justify-between gap-0">
             <Switch
               className="w-full"
               isSelected={autostart}
@@ -103,43 +107,45 @@ export function SettingsView({
 
             <Separator />
 
-            <Slider
-              className="w-full"
-              maxValue={5}
-              minValue={0}
-              step={1}
-              value={debounceDraft}
-              onChange={(val) => {
-                const next = Array.isArray(val) ? val[0] : val;
-                setDebounceDraft(next);
-              }}
-              onChangeEnd={(val) => {
-                const next = Array.isArray(val) ? val[0] : val;
-                onSetDebounceSecs(next);
-              }}
-            >
-              <div className="mb-1 flex items-center justify-between">
-                <Label className="text-sm font-semibold text-foreground">Skip debounce delay</Label>
-                <Slider.Output className="text-xs font-bold text-accent tabular-nums">
-                  {`${debounceDraft}s`}
-                </Slider.Output>
-              </div>
-              <Slider.Track>
-                <Slider.Fill />
-                <Slider.Steps />
-                <Slider.Thumb />
-              </Slider.Track>
-            </Slider>
-            <p className="-mt-2 text-xs text-muted">
-              Wait before publishing track changes so rapid skips are coalesced.
-            </p>
+            <div className="flex flex-col gap-1.5">
+              <Slider
+                className="w-full"
+                maxValue={5}
+                minValue={0}
+                step={1}
+                value={debounceDraft}
+                onChange={(val) => {
+                  const next = Array.isArray(val) ? val[0] : val;
+                  setDebounceDraft(next);
+                }}
+                onChangeEnd={(val) => {
+                  const next = Array.isArray(val) ? val[0] : val;
+                  onSetDebounceSecs(next);
+                }}
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <Label className="text-sm font-semibold text-foreground">Skip debounce delay</Label>
+                  <Slider.Output className="text-xs font-bold text-accent tabular-nums">
+                    {`${debounceDraft}s`}
+                  </Slider.Output>
+                </div>
+                <Slider.Track>
+                  <Slider.Fill />
+                  <Slider.Steps />
+                  <Slider.Thumb />
+                </Slider.Track>
+              </Slider>
+              <p className="text-xs text-muted">
+                Wait before publishing track changes so rapid skips are coalesced.
+              </p>
+            </div>
           </Card.Content>
         </Card>
       </Tabs.Panel>
 
-      <Tabs.Panel className="p-0" id="appearance">
-        <Card className="border border-border shadow-surface">
-          <Card.Content className="flex flex-col gap-4">
+      <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="appearance">
+        <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
+          <Card.Content className="flex flex-1 flex-col justify-between gap-0">
             <div className="flex items-center justify-between gap-4">
               <div className="text-sm font-semibold text-foreground">Theme</div>
               <Tabs
