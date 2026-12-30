@@ -21,23 +21,23 @@ export function CacheView({
 }: CacheViewProps) {
   return (
     <div className="flex h-full flex-col justify-between gap-4">
-      <div className="flex flex-col gap-5">
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex flex-col gap-0.5">
-            <div className="text-2xl font-bold text-foreground tabular-nums">
-              {snapshot?.cache.entry_count ?? 0}
-            </div>
-            <div className="text-xs text-muted">Cached tracks</div>
+      <div className="grid flex-1 grid-cols-2 content-center gap-6">
+        <div className="flex flex-col gap-1">
+          <div className="text-5xl font-bold tracking-tight text-foreground tabular-nums">
+            {snapshot?.cache.entry_count ?? 0}
           </div>
-          <div className="flex flex-col gap-0.5">
-            <div className="text-2xl font-bold text-foreground tabular-nums">
-              {formatBytes(snapshot?.cache.file_size_bytes)}
-            </div>
-            <div className="text-xs text-muted">Disk footprint</div>
-          </div>
+          <div className="text-base font-medium text-muted">Cached tracks</div>
         </div>
+        <div className="flex flex-col gap-1">
+          <div className="text-5xl font-bold tracking-tight text-foreground tabular-nums">
+            {formatBytes(snapshot?.cache.file_size_bytes)}
+          </div>
+          <div className="text-base font-medium text-muted">Disk footprint</div>
+        </div>
+      </div>
 
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-4">
           <Button size="sm" variant="secondary" onPress={onOpenCacheFolder}>
             <FolderOpen className="size-3.5" />
             Open Cache Folder
@@ -47,12 +47,12 @@ export function CacheView({
             Clear Cache
           </Button>
         </div>
-      </div>
 
-      <p className="text-xs text-muted">
-        App logs are saved in the <span className="font-mono">logs</span> subfolder inside the
-        cache folder and automatically removed after 7 days.
-      </p>
+        <p className="text-center text-xs text-muted">
+          App logs are saved in the <span className="font-mono">logs</span> subfolder inside the
+          cache folder and automatically removed after 7 days.
+        </p>
+      </div>
     </div>
   );
 }
