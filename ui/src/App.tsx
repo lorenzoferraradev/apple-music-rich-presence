@@ -150,11 +150,6 @@ export default function App() {
     showToast(`Debounce set to ${debounce_secs}s`);
   };
 
-  const handleSetDiscordAppId = (app_id: string | null) => {
-    sendBridgeAction({ action: "set_discord_app_id", app_id });
-    showToast(app_id ? "Discord Application ID saved" : "Reset to default Application ID");
-  };
-
   const handleCopyLogs = (text: string) => {
     const content = text || "";
     const fallbackCopy = () => {
@@ -327,7 +322,6 @@ export default function App() {
               snapshot={snapshot}
               onSetAutostart={handleSetAutostart}
               onSetDebounceSecs={handleSetDebounceSecs}
-              onSetDiscordAppId={handleSetDiscordAppId}
               onSetDisplayStyle={handleSetDisplayStyle}
               onSetEnabled={handleSetEnabled}
               onSetShowButton={handleSetShowButton}
