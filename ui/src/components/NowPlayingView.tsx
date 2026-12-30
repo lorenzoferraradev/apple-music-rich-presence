@@ -1,6 +1,7 @@
 import { Card, ProgressBar } from "@heroui/react";
 import { Download, Music2 } from "lucide-react";
 import type { UiSnapshot } from "../bridge";
+import { MarqueeText } from "./MarqueeText";
 
 interface NowPlayingViewProps {
   snapshot: UiSnapshot | null;
@@ -129,9 +130,12 @@ export function NowPlayingView({
             </div>
 
             {track ? (
-              <p className="line-clamp-2 text-[16px] leading-[24px] font-medium text-muted">
+              <MarqueeText
+                className="text-[16px] leading-[24px] font-medium text-muted"
+                measureKey={`${track.artist}||${track.album}`}
+              >
                 <button
-                  className="cursor-pointer text-left transition-colors hover:text-foreground hover:underline"
+                  className="cursor-pointer transition-colors hover:text-foreground hover:underline"
                   title="Open artist in Apple Music"
                   type="button"
                   onClick={() => onOpenAppleMusic(track.artist_url ?? track.track_url)}
@@ -142,7 +146,7 @@ export function NowPlayingView({
                   <>
                     {" — "}
                     <button
-                      className="cursor-pointer text-left transition-colors hover:text-foreground hover:underline"
+                      className="cursor-pointer transition-colors hover:text-foreground hover:underline"
                       title="Open album in Apple Music"
                       type="button"
                       onClick={() => onOpenAppleMusic(track.album_url ?? track.track_url)}
@@ -151,9 +155,9 @@ export function NowPlayingView({
                     </button>
                   </>
                 ) : null}
-              </p>
+              </MarqueeText>
             ) : (
-              <p className="line-clamp-2 text-[16px] leading-[24px] font-medium text-muted">
+              <p className="truncate text-[16px] leading-[24px] font-medium text-muted">
                 Open Apple Music and play a track
               </p>
             )}
