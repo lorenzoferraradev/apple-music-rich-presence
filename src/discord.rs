@@ -179,6 +179,13 @@ impl PresenceScheduler {
         self.last_sent = None;
     }
 
+    pub fn reset_all(&mut self) {
+        self.last_sent = None;
+        self.last_sent_at_ms = None;
+        self.pending_desired = None;
+        self.pending_since_ms = None;
+    }
+
     pub fn set_debounce_ms(&mut self, debounce_ms: u64) {
         self.debounce_ms = debounce_ms;
     }
@@ -296,10 +303,17 @@ impl DiscordPresence {
 
     pub fn set_app_id(&mut self, app_id: String) {
         if self.app_id != app_id {
-            self.reset_connection();
-            self.has_active_presence = false;
+            self.disconnect();
             self.app_id = app_id;
         }
+    }
+
+    /// Fully closes the Discord IPC pipe (same effect as exiting the app),
+    /// causing Discord Desktop to remove the Rich Presence immediately.
+    pub fn disconnect(&mut self) {
+        self.reset_connection();
+        self.has_active_presence = false;
+        self.last_send_unix_secs = None;
     }
 
     pub fn seconds_since_last_send(&self, now_unix_secs: i64) -> Option<i64> {
@@ -850,6 +864,27 @@ mod tests {
         // ...resumed at t=31s before the 2s debounce expires -> cancelled cleanly.
         sched.observe(song1, 31_000, false);
         assert_eq!(sched.poll_ready(35_000), SchedulerDecision::Idle);
+    }
+
+    #[test]
+    fn scheduler_reset_all_clears_pending_and_cooldown() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+        let song2 = Some(named_payload("Song 2"));
+
+        sched.mark_sent(song1, 10_000);
+        sched.observe(song2.clone(), 11_000, false);
+        assert!(matches!(
+            sched.poll_ready(12_000),
+            SchedulerDecision::Wait { .. }
+        ));
+
+        sched.reset_all();
+        assert_eq!(sched.poll_ready(12_000), SchedulerDecision::Idle);
+
+        // After reset_all, cooldown is gone so only the 2s debounce applies.
+        sched.observe(song2.clone(), 12_000, false);
+        assert_eq!(sched.poll_ready(14_000), SchedulerDecision::Ready(&song2));
     }
 
     #[test]

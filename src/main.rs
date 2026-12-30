@@ -288,23 +288,34 @@ fn run_worker_loop(
     let mono_start = Instant::now();
     let initial_app_id = settings.effective_discord_app_id(&cfg.discord_app_id);
     let mut discord = DiscordPresence::new(initial_app_id);
-    match discord.try_connect() {
-        Ok(()) => emit_log(
+    if settings.enabled {
+        match discord.try_connect() {
+            Ok(()) => emit_log(
+                ui_state.as_ref(),
+                format!(
+                    "{} [IPC] Connected to Discord IPC.",
+                    log_prefix(app_started_at, now_unix_secs())
+                ),
+                false,
+            ),
+            Err(err) => emit_log(
+                ui_state.as_ref(),
+                format!(
+                    "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
+                    log_prefix(app_started_at, now_unix_secs())
+                ),
+                false,
+            ),
+        }
+    } else {
+        emit_log(
             ui_state.as_ref(),
             format!(
-                "{} [IPC] Connected to Discord IPC.",
+                "{} [IPC] Rich Presence disabled; staying disconnected from Discord.",
                 log_prefix(app_started_at, now_unix_secs())
             ),
             false,
-        ),
-        Err(err) => emit_log(
-            ui_state.as_ref(),
-            format!(
-                "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
-                log_prefix(app_started_at, now_unix_secs())
-            ),
-            false,
-        ),
+        );
     }
 
     emit_log(
@@ -420,18 +431,33 @@ fn run_worker_loop(
                 };
 
                 let (position_secs, duration_secs, started_at_unix_secs, ends_at_unix_secs) =
-                    if let Some(payload) = &desired_payload {
-                        if let Some((start, end)) = payload.timestamps {
+                    if status == PlaybackStatus::Playing {
+                        if let Some((start, end)) = discord::compute_timestamps(
+                            track.timeline.as_ref(),
+                            metadata.and_then(|m| m.duration_ms),
+                            track_started_at,
+                            now,
+                        ) {
                             let pos = now.saturating_sub(start).max(0) as u64;
                             let dur = end.saturating_sub(start).max(0) as u64;
                             (Some(pos.min(dur)), Some(dur), Some(start), Some(end))
                         } else {
-                            (None, metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)), None, None)
+                            (
+                                None,
+                                metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)),
+                                None,
+                                None,
+                            )
                         }
                     } else if let Some(tl) = &track.timeline {
                         (Some(tl.position_secs), Some(tl.duration_secs), None, None)
                     } else {
-                        (None, metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)), None, None)
+                        (
+                            None,
+                            metadata.and_then(|m| m.duration_ms.map(|ms| ms / 1000)),
+                            None,
+                            None,
+                        )
                     };
 
                 let metadata_source = match &last_lookup {
@@ -466,8 +492,15 @@ fn run_worker_loop(
                     is_playing: status == PlaybackStatus::Playing,
                 });
 
-                let force_resync = desired_payload.is_some() && !discord.is_connected();
-                scheduler.observe(desired_payload, now_ms, force_resync);
+                if settings.enabled {
+                    let force_resync = desired_payload.is_some() && !discord.is_connected();
+                    scheduler.observe(desired_payload, now_ms, force_resync);
+                } else {
+                    if discord.is_connected() {
+                        discord.disconnect();
+                    }
+                    scheduler.reset_all();
+                }
             }
             Ok(None) => {
                 if !announced_idle {
@@ -485,7 +518,14 @@ fn run_worker_loop(
                     announced_idle = true;
                 }
 
-                scheduler.observe(None, now_ms, false);
+                if settings.enabled {
+                    scheduler.observe(None, now_ms, false);
+                } else {
+                    if discord.is_connected() {
+                        discord.disconnect();
+                    }
+                    scheduler.reset_all();
+                }
             }
             Err(err) => {
                 emit_log(
@@ -757,11 +797,30 @@ fn handle_worker_command(
             settings.enabled = enabled;
             persist = true;
             *wait_logged_key = None;
+            scheduler.reset_all();
             if enabled {
-                scheduler.reset_sent_state();
                 emit_log(ui_state, format!("{prefix} [UI] Rich Presence enabled."), false);
+                match discord.try_connect() {
+                    Ok(()) => emit_log(
+                        ui_state,
+                        format!("{prefix} [IPC] Reconnected to Discord IPC."),
+                        false,
+                    ),
+                    Err(err) => emit_log(
+                        ui_state,
+                        format!(
+                            "{prefix} [IPC] Discord not running yet; will retry automatically ({err})."
+                        ),
+                        false,
+                    ),
+                }
             } else {
-                emit_log(ui_state, format!("{prefix} [UI] Rich Presence disabled."), false);
+                discord.disconnect();
+                emit_log(
+                    ui_state,
+                    format!("{prefix} [UI] Rich Presence disabled (disconnected from Discord IPC)."),
+                    false,
+                );
             }
         }
         WorkerCommand::SetTheme(theme) => {

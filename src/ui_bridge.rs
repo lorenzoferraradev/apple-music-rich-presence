@@ -209,6 +209,8 @@ fn dispatch_action(
             if let Ok(mut s) = shared_state.lock() {
                 s.settings.enabled = enabled;
                 if !enabled {
+                    s.discord_connected = false;
+                    s.sync_status = "Disabled".to_string();
                     s.discord_status_label = "Discord: Paused (disabled)".to_string();
                 }
             }
