@@ -178,7 +178,7 @@ export function SettingsView({
             <Separator />
 
             <div className="flex w-full items-center justify-between gap-4">
-              <div>
+              <div className="flex flex-col gap-0.5">
                 <div className="text-sm font-semibold text-foreground">Status display style</div>
                 <div className="text-xs text-muted">
                   Choose what appears next to &ldquo;Listening to...&rdquo; in server member lists
