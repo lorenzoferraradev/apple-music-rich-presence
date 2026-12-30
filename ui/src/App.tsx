@@ -181,7 +181,7 @@ export default function App() {
             Apple Music Rich Presence
           </span>
           <span className="text-[12px] leading-[16px] font-medium text-muted">
-            v{snapshot?.app_version || "0.1.0"}
+            v{snapshot?.app_version || "1.0"}
           </span>
         </div>
 

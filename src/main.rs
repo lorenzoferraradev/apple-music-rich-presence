@@ -34,6 +34,10 @@ use ui_bridge::{UiBridgeServer, UiSnapshot, UiTrackSnapshot};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+fn display_version(pkg_version: &str) -> &str {
+    pkg_version.strip_suffix(".0").unwrap_or(pkg_version)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
 
@@ -48,7 +52,10 @@ fn main() -> ExitCode {
         };
     }
 
-    println!("Apple Music Rich Presence v{}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "Apple Music Rich Presence v{}",
+        display_version(env!("CARGO_PKG_VERSION"))
+    );
 
     let cfg = match AppConfig::load() {
         Ok(cfg) => cfg,
@@ -159,7 +166,7 @@ fn main() -> ExitCode {
     let cache_path = MetadataCache::default_path();
     let cache_dir = config::cache_directory(&cache_path);
     let initial_snapshot = UiSnapshot {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: display_version(env!("CARGO_PKG_VERSION")).to_string(),
         effective_app_id: settings.effective_discord_app_id(&cfg.discord_app_id),
         default_app_id: cfg.discord_app_id.clone(),
         settings: settings.clone(),
@@ -1066,5 +1073,17 @@ fn print_track(track: &TrackInfo, lookup: Option<&LookupOutcome>) {
         None => {
             println!("  Metadata:     unavailable (lookup error)");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_version;
+
+    #[test]
+    fn display_version_strips_trailing_zero_patch() {
+        assert_eq!(display_version("1.0.0"), "1.0");
+        assert_eq!(display_version("1.2.0"), "1.2");
+        assert_eq!(display_version("1.0.1"), "1.0.1");
     }
 }

@@ -475,7 +475,7 @@ mod tests {
 
     fn sample_snapshot() -> UiSnapshot {
         UiSnapshot {
-            app_version: "0.1.0".to_string(),
+            app_version: "1.0".to_string(),
             settings: UserSettings::default(),
             effective_app_id: config::DEFAULT_DISCORD_APP_ID.to_string(),
             default_app_id: config::DEFAULT_DISCORD_APP_ID.to_string(),
