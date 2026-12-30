@@ -290,7 +290,13 @@ export default function App() {
         </aside>
 
         {/* Main Content */}
-        <main className="app-scroll overflow-y-auto p-[24px]">
+        <main
+          className={
+            activeView === "now-playing"
+              ? "overflow-hidden p-[16px]"
+              : "app-scroll overflow-y-auto p-[16px]"
+          }
+        >
           {activeView === "now-playing" ? (
             <NowPlayingView
               nowSecs={nowSecs}

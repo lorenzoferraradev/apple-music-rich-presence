@@ -96,7 +96,7 @@ pub fn run_gui() -> Result<(), String> {
 
     let window = WindowBuilder::new()
         .with_title("Apple Music Rich Presence")
-        .with_inner_size(LogicalSize::new(920.0, 620.0))
+        .with_inner_size(LogicalSize::new(904.0, 392.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_maximizable(false)
