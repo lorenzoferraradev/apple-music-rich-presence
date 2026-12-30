@@ -61,7 +61,7 @@ export function SettingsView({
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
+      <div className="flex items-center justify-between gap-4">
         <h1 className="text-xl font-bold tracking-tight text-foreground">Settings</h1>
         <p className="text-xs text-muted">Changes are saved automatically to config.toml</p>
       </div>
@@ -75,12 +75,7 @@ export function SettingsView({
         </Card.Header>
         <Card.Content className="flex flex-col gap-4">
           <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-semibold text-foreground">Theme</div>
-              <div className="text-xs text-muted">
-                Dark (#343434 / Ivory) or Light (Ivory / #343434)
-              </div>
-            </div>
+            <div className="text-sm font-semibold text-foreground">Theme</div>
             <Tabs
               selectedKey={theme}
               onSelectionChange={(key) => {
@@ -105,37 +100,41 @@ export function SettingsView({
           <Separator />
 
           <Switch
-            className="flex w-full flex-col gap-1"
+            className="w-full"
             isSelected={enabled}
             onChange={onSetEnabled}
           >
             <Switch.Content className="flex w-full items-center justify-between gap-4">
-              <Label className="text-sm font-semibold text-foreground">Enable Rich Presence</Label>
+              <span className="flex flex-col gap-0.5">
+                <Label className="text-sm font-semibold text-foreground">Enable Rich Presence</Label>
+                <Description className="text-xs font-normal text-muted">
+                  Temporarily hide your status on Discord without closing the tray app
+                </Description>
+              </span>
               <Switch.Control>
                 <Switch.Thumb />
               </Switch.Control>
             </Switch.Content>
-            <Description className="text-xs text-muted">
-              Temporarily hide your status on Discord without closing the tray app
-            </Description>
           </Switch>
 
           <Separator />
 
           <Switch
-            className="flex w-full flex-col gap-1"
+            className="w-full"
             isSelected={autostart}
             onChange={onSetAutostart}
           >
             <Switch.Content className="flex w-full items-center justify-between gap-4">
-              <Label className="text-sm font-semibold text-foreground">Start with Windows</Label>
+              <span className="flex flex-col gap-0.5">
+                <Label className="text-sm font-semibold text-foreground">Start with Windows</Label>
+                <Description className="text-xs font-normal text-muted">
+                  Launch silently in the System Tray when you sign in
+                </Description>
+              </span>
               <Switch.Control>
                 <Switch.Thumb />
               </Switch.Control>
             </Switch.Content>
-            <Description className="text-xs text-muted">
-              Launch silently in the System Tray when you sign in
-            </Description>
           </Switch>
         </Card.Content>
       </Card>
