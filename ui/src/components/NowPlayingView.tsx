@@ -111,16 +111,21 @@ export function NowPlayingView({
           <div className="flex min-w-0 flex-col gap-[8px]">
             <div className="flex min-w-0 flex-col gap-[4px]">
               {track ? (
-                <button
-                  className="line-clamp-2 w-fit max-w-full cursor-pointer text-left text-[24px] leading-[32px] font-bold tracking-tight text-foreground transition-colors hover:text-accent hover:underline"
-                  title="Open song in Apple Music"
-                  type="button"
-                  onClick={() => onOpenAppleMusic(track.track_url)}
+                <MarqueeText
+                  className="text-[24px] leading-[32px] font-bold tracking-tight text-foreground"
+                  measureKey={track.title}
                 >
-                  {track.title}
-                </button>
+                  <button
+                    className="cursor-pointer transition-colors hover:text-accent hover:underline"
+                    title="Open song in Apple Music"
+                    type="button"
+                    onClick={() => onOpenAppleMusic(track.track_url)}
+                  >
+                    {track.title}
+                  </button>
+                </MarqueeText>
               ) : (
-                <h2 className="line-clamp-2 text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
+                <h2 className="truncate text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
                   No active playback
                 </h2>
               )}

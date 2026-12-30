@@ -137,3 +137,39 @@
   background-color: var(--discord-soft);
   color: var(--discord-brand);
 }
+
+@property --marquee-left-stop {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --marquee-right-stop {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.marquee-mask {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000 var(--marquee-left-stop),
+    #000 calc(100% - var(--marquee-right-stop)),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000 var(--marquee-left-stop),
+    #000 calc(100% - var(--marquee-right-stop)),
+    transparent 100%
+  );
+  transition:
+    --marquee-left-stop 1000ms ease-in-out,
+    --marquee-right-stop 400ms ease-in-out;
+}
+
+.marquee-mask--instant {
+  transition: none;
+}

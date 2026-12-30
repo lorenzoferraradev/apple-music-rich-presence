@@ -1,18 +1,27 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
-type MarqueePhase = "idle-start" | "scrolling" | "fading-out" | "resetting" | "fading-in";
+type MarqueePhase =
+  | "idle-start"
+  | "pre-scroll-fade"
+  | "scrolling"
+  | "idle-end"
+  | "fading-out"
+  | "resetting"
+  | "fading-in";
 
-const START_DELAY_MS = 1000;
-const END_SETTLE_MS = 250;
+const IDLE_BEFORE_LEFT_FADE_MS = 2000;
+const LEFT_FADE_IN_MS = 1000;
+const END_HOLD_MS = 3000;
 const FADE_DURATION_MS = 650;
 const SCROLL_SPEED_PX_PER_SEC = 28;
 const MIN_SCROLL_DURATION_MS = 2400;
-
-const MASK_RIGHT_FADE =
-  "linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%)";
-const MASK_BOTH_FADE =
-  "linear-gradient(to right, transparent 0%, #000 16px, #000 calc(100% - 24px), transparent 100%)";
-const MASK_LEFT_FADE = "linear-gradient(to right, transparent 0%, #000 16px, #000 100%)";
 
 interface MarqueeTextProps {
   measureKey: string;
@@ -58,7 +67,8 @@ export function MarqueeText({ measureKey, className = "", children }: MarqueeTex
   );
 
   // Looping marquee state machine:
-  // wait 1s -> scroll to end -> fade out -> silent reset to 0 -> fade in -> repeat
+  // 2s idle -> 1s left-fade-in (3s total start wait) -> scroll to end
+  // -> 3s end hold -> fade out -> silent reset to 0 -> fade in -> repeat
   useEffect(() => {
     if (!isOverflowing) {
       setPhase("idle-start");
@@ -80,41 +90,63 @@ export function MarqueeText({ measureKey, className = "", children }: MarqueeTex
 
     const delay =
       phase === "idle-start"
-        ? START_DELAY_MS
-        : phase === "scrolling"
-          ? scrollDurationMs + END_SETTLE_MS
-          : FADE_DURATION_MS;
+        ? IDLE_BEFORE_LEFT_FADE_MS
+        : phase === "pre-scroll-fade"
+          ? LEFT_FADE_IN_MS
+          : phase === "scrolling"
+            ? scrollDurationMs
+            : phase === "idle-end"
+              ? END_HOLD_MS
+              : FADE_DURATION_MS;
 
     const nextPhase: MarqueePhase =
       phase === "idle-start"
-        ? "scrolling"
-        : phase === "scrolling"
-          ? "fading-out"
-          : phase === "fading-out"
-            ? "resetting"
-            : "idle-start";
+        ? "pre-scroll-fade"
+        : phase === "pre-scroll-fade"
+          ? "scrolling"
+          : phase === "scrolling"
+            ? "idle-end"
+            : phase === "idle-end"
+              ? "fading-out"
+              : phase === "fading-out"
+                ? "resetting"
+                : "idle-start";
 
     const timer = window.setTimeout(() => setPhase(nextPhase), delay);
     return () => window.clearTimeout(timer);
   }, [isOverflowing, phase, scrollDurationMs]);
 
-  const maskImage = !isOverflowing
-    ? undefined
-    : phase === "scrolling"
-      ? MASK_BOTH_FADE
-      : phase === "fading-out"
-        ? MASK_LEFT_FADE
-        : MASK_RIGHT_FADE;
+  const leftStop =
+    phase === "pre-scroll-fade" ||
+    phase === "scrolling" ||
+    phase === "idle-end" ||
+    phase === "fading-out"
+      ? "16px"
+      : "0px";
 
-  const containerStyle: CSSProperties | undefined = maskImage
-    ? {
-        maskImage,
-        WebkitMaskImage: maskImage,
-      }
+  const rightStop = phase === "idle-end" || phase === "fading-out" ? "0px" : "24px";
+
+  const containerStyle: CSSProperties | undefined = isOverflowing
+    ? ({
+        "--marquee-left-stop": leftStop,
+        "--marquee-right-stop": rightStop,
+      } as CSSProperties)
     : undefined;
 
+  const containerClassName = [
+    "relative w-full overflow-hidden",
+    isOverflowing ? "marquee-mask" : "",
+    isOverflowing && phase === "resetting" ? "marquee-mask--instant" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const translateX =
-    isOverflowing && (phase === "scrolling" || phase === "fading-out") ? -overflowPx : 0;
+    isOverflowing &&
+    (phase === "scrolling" || phase === "idle-end" || phase === "fading-out")
+      ? -overflowPx
+      : 0;
   const opacity = isOverflowing && (phase === "fading-out" || phase === "resetting") ? 0 : 1;
   const transition = !isOverflowing
     ? "none"
@@ -131,7 +163,7 @@ export function MarqueeText({ measureKey, className = "", children }: MarqueeTex
   };
 
   return (
-    <div ref={containerRef} className={`relative w-full overflow-hidden ${className}`} style={containerStyle}>
+    <div ref={containerRef} className={containerClassName} style={containerStyle}>
       <span
         ref={contentRef}
         className="inline-block whitespace-nowrap will-change-transform"
