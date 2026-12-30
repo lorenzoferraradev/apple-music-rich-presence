@@ -39,7 +39,7 @@ export function CacheView({
           </div>
         </div>
 
-        <Separator className="my-6" orientation="vertical" />
+        <Separator className="mb-[16px]" orientation="vertical" />
 
         <div className="flex flex-col items-center justify-center gap-1 text-center">
           <div className="text-5xl leading-none font-bold tracking-tight text-foreground tabular-nums">
@@ -49,13 +49,13 @@ export function CacheView({
         </div>
       </div>
 
-      <div className="mx-auto flex w-fit max-w-full flex-col gap-3">
-        <div className="flex w-full items-center justify-between gap-4">
+      <div className="flex w-full flex-col gap-[12px]">
+        <div className="flex w-full items-center justify-between px-[16px]">
           <Button size="sm" variant="secondary" onPress={onOpenCacheFolder}>
             <FolderOpen className="size-3.5" />
             Open Cache Folder
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-[8px]">
             <Button size="sm" variant="danger-soft" onPress={onClearCache}>
               <Trash2 className="size-3.5" />
               Clear Cache
@@ -67,7 +67,7 @@ export function CacheView({
           </div>
         </div>
 
-        <p className="text-center text-xs text-muted">
+        <p className="w-full text-justify text-xs text-muted [text-align-last:justify]">
           App logs are saved in the <span className="font-mono">logs</span> subfolder inside the
           cache folder and automatically removed after 7 days.
         </p>
