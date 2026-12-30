@@ -24,6 +24,10 @@ pub struct CacheStats {
 pub struct TrackMetadata {
     pub artwork_url: Option<String>,
     pub track_url: Option<String>,
+    #[serde(default)]
+    pub artist_url: Option<String>,
+    #[serde(default)]
+    pub album_url: Option<String>,
     pub matched_title: String,
     pub matched_artist: String,
     pub matched_album: Option<String>,
@@ -225,6 +229,8 @@ mod tests {
         TrackMetadata {
             artwork_url: Some("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg".to_string()),
             track_url: Some("https://music.apple.com/us/album/get-lucky/123".to_string()),
+            artist_url: Some("https://music.apple.com/us/artist/daft-punk/5468295".to_string()),
+            album_url: Some("https://music.apple.com/us/album/random-access-memories/123".to_string()),
             matched_title: "Get Lucky".to_string(),
             matched_artist: "Daft Punk".to_string(),
             matched_album: Some("Random Access Memories".to_string()),

@@ -67,6 +67,7 @@ struct ItunesTrackResult {
     artwork_url60: Option<String>,
     track_view_url: Option<String>,
     collection_view_url: Option<String>,
+    artist_view_url: Option<String>,
     track_time_millis: Option<u64>,
 }
 
@@ -276,6 +277,8 @@ fn collection_to_track_metadata(
             .collection_view_url
             .clone()
             .or_else(|| result.track_view_url.clone()),
+        artist_url: result.artist_view_url.clone(),
+        album_url: result.collection_view_url.clone(),
         matched_title: fallback_title.to_string(),
         matched_artist: result
             .artist_name
@@ -301,6 +304,8 @@ fn to_track_metadata(result: &ItunesTrackResult) -> TrackMetadata {
     TrackMetadata {
         artwork_url,
         track_url,
+        artist_url: result.artist_view_url.clone(),
+        album_url: result.collection_view_url.clone(),
         matched_title: result.track_name.clone().unwrap_or_default(),
         matched_artist: result.artist_name.clone().unwrap_or_default(),
         matched_album: result.collection_name.clone(),
@@ -513,6 +518,7 @@ mod tests {
             artwork_url60: None,
             track_view_url: url.map(str::to_string),
             collection_view_url: None,
+            artist_view_url: None,
             track_time_millis: Some(240_000),
         }
     }

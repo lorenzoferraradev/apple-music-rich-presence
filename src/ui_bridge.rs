@@ -29,6 +29,8 @@ pub struct UiTrackSnapshot {
     pub album: String,
     pub artwork_url: Option<String>,
     pub track_url: Option<String>,
+    pub artist_url: Option<String>,
+    pub album_url: Option<String>,
     pub metadata_source: String,
     pub position_secs: Option<u64>,
     pub duration_secs: Option<u64>,
@@ -75,6 +77,7 @@ pub enum UiAction {
     OpenCacheFolder,
     ClearCache,
     OpenExternalUrl { url: String },
+    OpenAppleMusic { url: Option<String> },
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,6 +288,54 @@ fn dispatch_action(
             let _ = Command::new("explorer.exe").arg(url).spawn();
             snapshot_response(shared_state)
         }
+        UiAction::OpenAppleMusic { url } => match to_apple_music_app_uri(url.as_deref()) {
+            Ok(uri) => {
+                let _ = Command::new("explorer.exe").arg(&uri).spawn();
+                snapshot_response(shared_state)
+            }
+            Err(err) => BridgeResponse::err(err),
+        },
+    }
+}
+
+/// Converts an Apple Music web URL into a native `musics://` / `music://` URI
+/// that opens directly inside the Apple Music Windows app.
+pub fn to_apple_music_app_uri(url: Option<&str>) -> Result<String, String> {
+    let Some(raw) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("music://".to_string());
+    };
+
+    if let Some(rest) = raw.strip_prefix("https://music.apple.com/") {
+        return Ok(format!("musics://music.apple.com/{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix("https://itunes.apple.com/") {
+        return Ok(format!("musics://itunes.apple.com/{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix("http://music.apple.com/") {
+        return Ok(format!("music://music.apple.com/{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix("http://itunes.apple.com/") {
+        return Ok(format!("music://itunes.apple.com/{rest}"));
+    }
+    if raw.starts_with("music://") || raw.starts_with("musics://") {
+        return Ok(raw.to_string());
+    }
+
+    Err("only Apple Music links are allowed".to_string())
+}
+
+/// Strips track query parameters (like `?i=...&uo=4`) from an Apple Music album/track URL
+/// so older cached entries without `album_url` still link directly to the album page.
+pub fn derive_album_url(track_url: &str) -> Option<String> {
+    if !track_url.contains("/album/") {
+        return None;
+    }
+    let base = track_url.split('?').next().unwrap_or(track_url).trim();
+    if base.starts_with("https://music.apple.com/") || base.starts_with("https://itunes.apple.com/")
+    {
+        Some(base.to_string())
+    } else {
+        None
     }
 }
 
@@ -426,5 +477,36 @@ mod tests {
         assert_eq!(logs.len(), MAX_LOG_LINES);
         assert_eq!(logs.first().unwrap(), "line 15");
         assert_eq!(logs.last().unwrap(), &format!("line {}", MAX_LOG_LINES + 14));
+    }
+
+    #[test]
+    fn to_apple_music_app_uri_converts_web_links_and_rejects_other_hosts() {
+        assert_eq!(
+            to_apple_music_app_uri(Some("https://music.apple.com/us/album/foo/123?i=456")),
+            Ok("musics://music.apple.com/us/album/foo/123?i=456".to_string())
+        );
+        assert_eq!(
+            to_apple_music_app_uri(Some("https://itunes.apple.com/us/artist/foo/789")),
+            Ok("musics://itunes.apple.com/us/artist/foo/789".to_string())
+        );
+        assert_eq!(
+            to_apple_music_app_uri(Some("http://music.apple.com/us/album/foo/123")),
+            Ok("music://music.apple.com/us/album/foo/123".to_string())
+        );
+        assert_eq!(to_apple_music_app_uri(None), Ok("music://".to_string()));
+        assert_eq!(to_apple_music_app_uri(Some("  ")), Ok("music://".to_string()));
+        assert!(to_apple_music_app_uri(Some("https://example.com/foo")).is_err());
+    }
+
+    #[test]
+    fn derive_album_url_strips_track_query_params() {
+        assert_eq!(
+            derive_album_url("https://music.apple.com/us/album/giovane-k/1886101191?i=1886101194&uo=4"),
+            Some("https://music.apple.com/us/album/giovane-k/1886101191".to_string())
+        );
+        assert_eq!(
+            derive_album_url("https://music.apple.com/us/artist/visino-bianco/123"),
+            None
+        );
     }
 }

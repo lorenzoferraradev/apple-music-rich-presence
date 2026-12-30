@@ -576,6 +576,8 @@ mod tests {
         TrackMetadata {
             artwork_url: Some("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg".to_string()),
             track_url: Some("https://music.apple.com/us/album/giovane-k/1886101191".to_string()),
+            artist_url: None,
+            album_url: None,
             matched_title: "GIOVANE K".to_string(),
             matched_artist: "Visino Bianco".to_string(),
             matched_album: Some("GIOVANE K - Single".to_string()),
