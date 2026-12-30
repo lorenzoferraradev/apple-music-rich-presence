@@ -66,78 +66,84 @@ export function SettingsView({
 
       <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="general">
         <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
-          <Card.Content className="flex flex-1 flex-col justify-between gap-0">
-            <Switch
-              className="w-full"
-              isSelected={autostart}
-              onChange={onSetAutostart}
-            >
-              <Switch.Content className="flex w-full items-center justify-between gap-4">
-                <span className="flex flex-col gap-0.5">
-                  <Label className="text-sm font-semibold text-foreground">Start with Windows</Label>
-                  <Description className="text-xs font-normal text-muted">
-                    Launch silently in the System Tray when you sign in
-                  </Description>
-                </span>
-                <Switch.Control>
-                  <Switch.Thumb />
-                </Switch.Control>
-              </Switch.Content>
-            </Switch>
-
-            <Separator />
-
-            <Switch
-              className="w-full"
-              isSelected={enabled}
-              onChange={onSetEnabled}
-            >
-              <Switch.Content className="flex w-full items-center justify-between gap-4">
-                <span className="flex flex-col gap-0.5">
-                  <Label className="text-sm font-semibold text-foreground">Enable Rich Presence</Label>
-                  <Description className="text-xs font-normal text-muted">
-                    Temporarily hide your status on Discord without closing the tray app
-                  </Description>
-                </span>
-                <Switch.Control>
-                  <Switch.Thumb />
-                </Switch.Control>
-              </Switch.Content>
-            </Switch>
-
-            <Separator />
-
-            <div className="flex flex-col gap-1.5">
-              <Slider
+          <Card.Content className="grid! flex-1 grid-rows-[1fr_auto_1fr_auto_1fr] gap-0!">
+            <div className="flex w-full items-center">
+              <Switch
                 className="w-full"
-                maxValue={5}
-                minValue={0}
-                step={1}
-                value={debounceDraft}
-                onChange={(val) => {
-                  const next = Array.isArray(val) ? val[0] : val;
-                  setDebounceDraft(next);
-                }}
-                onChangeEnd={(val) => {
-                  const next = Array.isArray(val) ? val[0] : val;
-                  onSetDebounceSecs(next);
-                }}
+                isSelected={autostart}
+                onChange={onSetAutostart}
               >
-                <div className="mb-1 flex items-center justify-between">
-                  <Label className="text-sm font-semibold text-foreground">Skip debounce delay</Label>
-                  <Slider.Output className="text-xs font-bold text-accent tabular-nums">
-                    {`${debounceDraft}s`}
-                  </Slider.Output>
-                </div>
-                <Slider.Track>
-                  <Slider.Fill />
-                  <Slider.Steps />
-                  <Slider.Thumb />
-                </Slider.Track>
-              </Slider>
-              <p className="text-xs text-muted">
-                Wait before publishing track changes so rapid skips are coalesced.
-              </p>
+                <Switch.Content className="flex w-full items-center justify-between gap-4">
+                  <span className="flex flex-col gap-0.5">
+                    <Label className="text-sm font-semibold text-foreground">Start with Windows</Label>
+                    <Description className="text-xs font-normal text-muted">
+                      Launch silently in the System Tray when you sign in
+                    </Description>
+                  </span>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch.Content>
+              </Switch>
+            </div>
+
+            <Separator />
+
+            <div className="flex w-full items-center">
+              <Switch
+                className="w-full"
+                isSelected={enabled}
+                onChange={onSetEnabled}
+              >
+                <Switch.Content className="flex w-full items-center justify-between gap-4">
+                  <span className="flex flex-col gap-0.5">
+                    <Label className="text-sm font-semibold text-foreground">Enable Rich Presence</Label>
+                    <Description className="text-xs font-normal text-muted">
+                      Temporarily hide your status on Discord without closing the tray app
+                    </Description>
+                  </span>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch.Content>
+              </Switch>
+            </div>
+
+            <Separator />
+
+            <div className="flex w-full items-center">
+              <div className="flex w-full flex-col gap-1.5">
+                <Slider
+                  className="w-full"
+                  maxValue={5}
+                  minValue={0}
+                  step={1}
+                  value={debounceDraft}
+                  onChange={(val) => {
+                    const next = Array.isArray(val) ? val[0] : val;
+                    setDebounceDraft(next);
+                  }}
+                  onChangeEnd={(val) => {
+                    const next = Array.isArray(val) ? val[0] : val;
+                    onSetDebounceSecs(next);
+                  }}
+                >
+                  <div className="mb-1 flex items-center justify-between">
+                    <Label className="text-sm font-semibold text-foreground">Skip debounce delay</Label>
+                    <Slider.Output className="text-xs font-bold text-accent tabular-nums">
+                      {`${debounceDraft}s`}
+                    </Slider.Output>
+                  </div>
+                  <Slider.Track>
+                    <Slider.Fill />
+                    <Slider.Steps />
+                    <Slider.Thumb />
+                  </Slider.Track>
+                </Slider>
+                <p className="text-xs text-muted">
+                  Wait before publishing track changes so rapid skips are coalesced.
+                </p>
+              </div>
             </div>
           </Card.Content>
         </Card>
@@ -145,8 +151,8 @@ export function SettingsView({
 
       <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="appearance">
         <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
-          <Card.Content className="flex flex-1 flex-col justify-between gap-0">
-            <div className="flex items-center justify-between gap-4">
+          <Card.Content className="grid! flex-1 grid-rows-[1fr_auto_1fr_auto_1fr] gap-0!">
+            <div className="flex w-full items-center justify-between gap-4">
               <div className="text-sm font-semibold text-foreground">Theme</div>
               <Tabs
                 selectedKey={theme}
@@ -171,7 +177,7 @@ export function SettingsView({
 
             <Separator />
 
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex w-full items-center justify-between gap-4">
               <div>
                 <div className="text-sm font-semibold text-foreground">Status display style</div>
                 <div className="text-xs text-muted">
@@ -222,25 +228,27 @@ export function SettingsView({
 
             <Separator />
 
-            <Switch
-              className="w-full"
-              isSelected={showButton}
-              onChange={onSetShowButton}
-            >
-              <Switch.Content className="flex w-full items-center justify-between gap-4">
-                <span className="flex flex-col gap-0.5">
-                  <Label className="text-sm font-semibold text-foreground">
-                    Show &ldquo;Listen on Apple Music&rdquo; button
-                  </Label>
-                  <Description className="text-xs font-normal text-muted">
-                    Attach a clickable link button to your Discord activity card
-                  </Description>
-                </span>
-                <Switch.Control>
-                  <Switch.Thumb />
-                </Switch.Control>
-              </Switch.Content>
-            </Switch>
+            <div className="flex w-full items-center">
+              <Switch
+                className="w-full"
+                isSelected={showButton}
+                onChange={onSetShowButton}
+              >
+                <Switch.Content className="flex w-full items-center justify-between gap-4">
+                  <span className="flex flex-col gap-0.5">
+                    <Label className="text-sm font-semibold text-foreground">
+                      Show &ldquo;Listen on Apple Music&rdquo; button
+                    </Label>
+                    <Description className="text-xs font-normal text-muted">
+                      Attach a clickable link button to your Discord activity card
+                    </Description>
+                  </span>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch.Content>
+              </Switch>
+            </div>
           </Card.Content>
         </Card>
       </Tabs.Panel>
