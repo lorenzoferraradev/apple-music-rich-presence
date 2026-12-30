@@ -623,6 +623,35 @@ fn run_worker_loop(
             "Discord: Waiting for Discord...".to_string()
         };
 
+        // Apply any queued UI commands before publishing the snapshot to avoid poll flicker.
+        if let Some(rx) = &cmd_rx {
+            while let Ok(cmd) = rx.try_recv() {
+                if !handle_worker_command(
+                    cmd,
+                    &prefix,
+                    &cfg,
+                    &mut settings,
+                    &mut itunes,
+                    &mut discord,
+                    &mut last_track_key,
+                    &mut last_lookup,
+                    &mut scheduler,
+                    &mut wait_logged_key,
+                    ui_state.as_ref(),
+                ) {
+                    emit_log(
+                        ui_state.as_ref(),
+                        format!(
+                            "{} Shutting down cleanly...",
+                            log_prefix(app_started_at, now_unix_secs())
+                        ),
+                        false,
+                    );
+                    return ExitCode::SUCCESS;
+                }
+            }
+        }
+
         if let Some(state) = &ui_state
             && let Ok(mut snap) = state.lock()
         {

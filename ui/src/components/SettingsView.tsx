@@ -103,37 +103,37 @@ export function SettingsView({
           <Separator />
 
           <Switch
-            className="flex w-full items-center justify-between"
+            className="flex w-full flex-col gap-1"
             isSelected={enabled}
             onChange={onSetEnabled}
           >
-            <Switch.Content className="flex flex-col gap-0.5">
+            <Switch.Content className="flex w-full items-center justify-between gap-4">
               <Label className="text-sm font-semibold text-foreground">Enable Rich Presence</Label>
-              <Description className="text-xs text-muted">
-                Temporarily hide your status on Discord without closing the tray app
-              </Description>
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
             </Switch.Content>
-            <Switch.Control>
-              <Switch.Thumb />
-            </Switch.Control>
+            <Description className="text-xs text-muted">
+              Temporarily hide your status on Discord without closing the tray app
+            </Description>
           </Switch>
 
           <Separator />
 
           <Switch
-            className="flex w-full items-center justify-between"
+            className="flex w-full flex-col gap-1"
             isSelected={autostart}
             onChange={onSetAutostart}
           >
-            <Switch.Content className="flex flex-col gap-0.5">
+            <Switch.Content className="flex w-full items-center justify-between gap-4">
               <Label className="text-sm font-semibold text-foreground">Start with Windows</Label>
-              <Description className="text-xs text-muted">
-                Launch silently in the System Tray when you sign in
-              </Description>
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
             </Switch.Content>
-            <Switch.Control>
-              <Switch.Thumb />
-            </Switch.Control>
+            <Description className="text-xs text-muted">
+              Launch silently in the System Tray when you sign in
+            </Description>
           </Switch>
         </Card.Content>
       </Card>
@@ -183,21 +183,21 @@ export function SettingsView({
           <Separator />
 
           <Switch
-            className="flex w-full items-center justify-between"
+            className="flex w-full flex-col gap-1"
             isSelected={showButton}
             onChange={onSetShowButton}
           >
-            <Switch.Content className="flex flex-col gap-0.5">
+            <Switch.Content className="flex w-full items-center justify-between gap-4">
               <Label className="text-sm font-semibold text-foreground">
                 Show &ldquo;Listen on Apple Music&rdquo; button
               </Label>
-              <Description className="text-xs text-muted">
-                Attach a clickable link button to your Discord activity card
-              </Description>
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
             </Switch.Content>
-            <Switch.Control>
-              <Switch.Thumb />
-            </Switch.Control>
+            <Description className="text-xs text-muted">
+              Attach a clickable link button to your Discord activity card
+            </Description>
           </Switch>
 
           <Separator />

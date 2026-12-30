@@ -1,4 +1,4 @@
-import { Button, Chip, Separator, Surface, Switch } from "@heroui/react";
+import { Button, Chip, Surface, Switch } from "@heroui/react";
 import { Disc3, Minus, Moon, Music2, ScrollText, Settings2, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import {
@@ -87,6 +87,9 @@ export default function App() {
   };
 
   const handleSetEnabled = (enabled: boolean) => {
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, enabled } } : prev
+    );
     sendBridgeAction({ action: "set_enabled", enabled });
     showToast(enabled ? "Rich Presence enabled" : "Rich Presence disabled");
   };
@@ -136,21 +139,7 @@ export default function App() {
     }
   };
 
-  const amStatus = snapshot?.apple_music_status || "Idle";
-  const amColor =
-    amStatus === "Playing" ? "success" : amStatus === "Paused" ? "warning" : "default";
-
   const enabled = snapshot?.settings.enabled ?? true;
-  const dcStatus = !enabled
-    ? "Disabled"
-    : snapshot?.discord_connected
-      ? "Connected"
-      : "Waiting";
-  const dcColor = !enabled
-    ? "warning"
-    : snapshot?.discord_connected
-      ? "success"
-      : "danger";
 
   const navItems: { id: ActiveView; label: string; icon: typeof Music2 }[] = [
     { id: "now-playing", label: "Now Playing", icon: Disc3 },
@@ -258,22 +247,6 @@ export default function App() {
           </nav>
 
           <div className="flex flex-col gap-3">
-            <Separator />
-            <div className="flex flex-col gap-2 px-1">
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>Apple Music</span>
-                <Chip color={amColor} size="sm" variant="soft">
-                  <Chip.Label className="text-[10px] font-semibold">{amStatus}</Chip.Label>
-                </Chip>
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>Discord</span>
-                <Chip color={dcColor} size="sm" variant="soft">
-                  <Chip.Label className="text-[10px] font-semibold">{dcStatus}</Chip.Label>
-                </Chip>
-              </div>
-            </div>
-
             <Surface
               className="flex items-center justify-between rounded-xl border border-border px-3 py-2.5"
               variant="default"
@@ -285,9 +258,11 @@ export default function App() {
                 size="sm"
                 onChange={handleSetEnabled}
               >
-                <Switch.Control>
-                  <Switch.Thumb />
-                </Switch.Control>
+                <Switch.Content>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch.Content>
               </Switch>
             </Surface>
           </div>

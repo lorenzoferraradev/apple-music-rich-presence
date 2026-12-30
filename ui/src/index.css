@@ -2,53 +2,7 @@
 @import "@heroui/styles";
 
 @layer base {
-  /* Light Theme: #343434 text on ivory background */
-  .light,
-  [data-theme="light"] {
-    color-scheme: light;
-    --background: #faf8f0;
-    --foreground: #343434;
-    --surface: #ffffff;
-    --surface-foreground: #343434;
-    --surface-secondary: #f1ece0;
-    --surface-secondary-foreground: #343434;
-    --surface-tertiary: #e8e1d1;
-    --surface-tertiary-foreground: #343434;
-    --overlay: #ffffff;
-    --overlay-foreground: #343434;
-    --muted: rgba(52, 52, 52, 0.68);
-    --default: #e6e0d2;
-    --default-foreground: #343434;
-    --accent: #e0243c;
-    --accent-foreground: #ffffff;
-    --success: #268846;
-    --success-foreground: #ffffff;
-    --warning: #b87410;
-    --warning-foreground: #ffffff;
-    --danger: #c93033;
-    --danger-foreground: #ffffff;
-    --field-background: #faf8f0;
-    --field-foreground: #343434;
-    --field-placeholder: rgba(52, 52, 52, 0.52);
-    --field-border: rgba(52, 52, 52, 0.16);
-    --field-border-width: 1px;
-    --segment: #ffffff;
-    --segment-foreground: #343434;
-    --border: rgba(52, 52, 52, 0.13);
-    --separator: rgba(52, 52, 52, 0.12);
-    --focus: #e0243c;
-    --link: #e0243c;
-    --surface-shadow: 0 0 0 1px rgba(52, 52, 52, 0.08), 0 8px 22px rgba(52, 52, 52, 0.06);
-    --hero-overlay: linear-gradient(
-      135deg,
-      rgba(255, 253, 248, 0.9) 0%,
-      rgba(250, 248, 240, 0.8) 100%
-    );
-    --discord-brand: #5865f2;
-    --discord-soft: rgba(88, 101, 242, 0.13);
-  }
-
-  /* Dark Theme: ivory text on #343434 background */
+  /* Dark Theme (default): ivory text on #343434 background */
   :root,
   .dark,
   [data-theme="dark"] {
@@ -93,6 +47,54 @@
     );
     --discord-brand: #7983f5;
     --discord-soft: rgba(88, 101, 242, 0.22);
+  }
+
+  /* Light Theme: #343434 text on ivory background */
+  :root.light,
+  :root[data-theme="light"],
+  .light,
+  [data-theme="light"] {
+    color-scheme: light;
+    --background: #faf8f0;
+    --foreground: #343434;
+    --surface: #ffffff;
+    --surface-foreground: #343434;
+    --surface-secondary: #f1ece0;
+    --surface-secondary-foreground: #343434;
+    --surface-tertiary: #e8e1d1;
+    --surface-tertiary-foreground: #343434;
+    --overlay: #ffffff;
+    --overlay-foreground: #343434;
+    --muted: rgba(52, 52, 52, 0.68);
+    --default: #e6e0d2;
+    --default-foreground: #343434;
+    --accent: #e0243c;
+    --accent-foreground: #ffffff;
+    --success: #268846;
+    --success-foreground: #ffffff;
+    --warning: #b87410;
+    --warning-foreground: #ffffff;
+    --danger: #c93033;
+    --danger-foreground: #ffffff;
+    --field-background: #faf8f0;
+    --field-foreground: #343434;
+    --field-placeholder: rgba(52, 52, 52, 0.52);
+    --field-border: rgba(52, 52, 52, 0.16);
+    --field-border-width: 1px;
+    --segment: #ffffff;
+    --segment-foreground: #343434;
+    --border: rgba(52, 52, 52, 0.13);
+    --separator: rgba(52, 52, 52, 0.12);
+    --focus: #e0243c;
+    --link: #e0243c;
+    --surface-shadow: 0 0 0 1px rgba(52, 52, 52, 0.08), 0 8px 22px rgba(52, 52, 52, 0.06);
+    --hero-overlay: linear-gradient(
+      135deg,
+      rgba(255, 253, 248, 0.9) 0%,
+      rgba(250, 248, 240, 0.8) 100%
+    );
+    --discord-brand: #5865f2;
+    --discord-soft: rgba(88, 101, 242, 0.13);
   }
 
   html,
