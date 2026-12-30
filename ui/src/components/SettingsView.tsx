@@ -4,6 +4,8 @@ import {
   Description,
   Input,
   Label,
+  ListBox,
+  Select,
   Separator,
   Slider,
   Switch,
@@ -146,48 +148,53 @@ export function SettingsView({
           </Card.Title>
         </Card.Header>
         <Card.Content className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-foreground">Status display style</div>
               <div className="text-xs text-muted">
                 Choose what appears next to &ldquo;Listening to...&rdquo; in server member lists
               </div>
             </div>
-            <Tabs
-              className="w-fit"
-              selectedKey={displayStyle}
-              onSelectionChange={(key) => {
+            <Select
+              aria-label="Status display style"
+              className="w-[184px] shrink-0"
+              value={displayStyle}
+              onChange={(val) => {
                 if (
-                  key === "app_name" ||
-                  key === "artist" ||
-                  key === "track" ||
-                  key === "track_artist"
+                  val === "app_name" ||
+                  val === "artist" ||
+                  val === "track" ||
+                  val === "track_artist"
                 ) {
-                  onSetDisplayStyle(key);
+                  onSetDisplayStyle(val);
                 }
               }}
             >
-              <Tabs.ListContainer>
-                <Tabs.List aria-label="Status display style">
-                  <Tabs.Tab className="whitespace-nowrap" id="app_name">
+              <Select.Trigger>
+                <Select.Value />
+                <Select.Indicator />
+              </Select.Trigger>
+              <Select.Popover className="border border-border">
+                <ListBox>
+                  <ListBox.Item id="app_name" textValue="Apple Music">
                     Apple Music
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                  <Tabs.Tab className="whitespace-nowrap" id="artist">
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                  <ListBox.Item id="artist" textValue="Artist">
                     Artist
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                  <Tabs.Tab className="whitespace-nowrap" id="track">
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                  <ListBox.Item id="track" textValue="Track">
                     Track
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                  <Tabs.Tab className="whitespace-nowrap" id="track_artist">
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                  <ListBox.Item id="track_artist" textValue="Track - Artist">
                     Track - Artist
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                </Tabs.List>
-              </Tabs.ListContainer>
-            </Tabs>
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                </ListBox>
+              </Select.Popover>
+            </Select>
           </div>
 
           <Separator />

@@ -133,6 +133,9 @@ export default function App() {
   };
 
   const handleSetDisplayStyle = (display_style: DisplayStyle) => {
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, display_style } } : prev
+    );
     sendBridgeAction({ action: "set_display_style", display_style });
     showToast("Status display style updated");
   };
