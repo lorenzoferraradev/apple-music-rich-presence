@@ -1,11 +1,10 @@
-import { Button, Card, Chip, ProgressBar } from "@heroui/react";
-import { ExternalLink, Music2 } from "lucide-react";
+import { Card, Chip, ProgressBar } from "@heroui/react";
+import { Music2 } from "lucide-react";
 import type { UiSnapshot } from "../bridge";
 
 interface NowPlayingViewProps {
   snapshot: UiSnapshot | null;
   nowSecs: number;
-  onOpenExternalUrl: (url: string) => void;
 }
 
 function formatMmSs(secs: number | null | undefined): string {
@@ -18,7 +17,7 @@ function formatMmSs(secs: number | null | undefined): string {
   return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
-export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlayingViewProps) {
+export function NowPlayingView({ snapshot, nowSecs }: NowPlayingViewProps) {
   const track = snapshot?.track ?? null;
 
   let duration: number | null = track?.duration_secs ?? null;
@@ -44,11 +43,11 @@ export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlay
       : snapshot?.apple_music_status || "Paused"
     : "Idle";
 
-  const playbackColor = track
+  const playbackTextClass = track
     ? track.is_playing
-      ? "success"
-      : "warning"
-    : "default";
+      ? "text-success"
+      : "text-warning"
+    : "text-muted";
 
   const artistAlbumText = track
     ? track.album
@@ -83,7 +82,8 @@ export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlay
         2:1 Now Playing Card (2l × l, 8px grid, concentric corners)
         Outer radius x = 28px (3.5 × 8)
         Inner padding y = 16px (2 × 8) on all sides of both l × l halves
-        Inner radius x - y = 12px (1.5 × 8) on Album Cover and Apple Music button
+        Inner radius x - y = 12px (1.5 × 8) on Album Cover
+        Title -> Status gap = 4px (0.5 × 8), Status -> Artist/Album gap = 8px (1 × 8) => 1:2 ratio
       */}
       <Card className="relative w-full max-w-[640px] gap-0 overflow-hidden rounded-[28px] p-0 shadow-surface">
         {track?.artwork_url ? (
@@ -110,33 +110,16 @@ export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlay
             </div>
           </div>
 
-          {/* Right l × l half: Track info, status, progress, Apple Music button */}
+          {/* Right l × l half: Track info, plain status text, progress bar */}
           <div className="flex min-w-0 flex-col justify-between p-[16px]">
             <div className="flex min-w-0 flex-col gap-[8px]">
-              <h2 className="line-clamp-2 text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
-                {track?.title || "No active playback"}
-              </h2>
-
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <Chip
-                  className="h-[24px] rounded-[8px] px-[8px]"
-                  color={playbackColor}
-                  size="sm"
-                  variant="soft"
-                >
-                  <Chip.Label className="text-[12px] leading-[16px] font-semibold">
-                    {playbackLabel}
-                  </Chip.Label>
-                </Chip>
-                <Chip
-                  className="h-[24px] rounded-[8px] px-[8px]"
-                  size="sm"
-                  variant="secondary"
-                >
-                  <Chip.Label className="text-[12px] leading-[16px]">
-                    {track?.metadata_source || "SMTC"}
-                  </Chip.Label>
-                </Chip>
+              <div className="flex min-w-0 flex-col gap-[4px]">
+                <h2 className="line-clamp-2 text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
+                  {track?.title || "No active playback"}
+                </h2>
+                <span className={`text-[12px] leading-[16px] font-medium ${playbackTextClass}`}>
+                  {playbackLabel}
+                </span>
               </div>
 
               <p className="line-clamp-2 text-[16px] leading-[24px] font-medium text-muted">
@@ -144,37 +127,20 @@ export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlay
               </p>
             </div>
 
-            <div className="mt-auto flex flex-col gap-[16px]">
-              <div className="flex flex-col gap-[8px]">
-                <ProgressBar
-                  aria-label="Track playback progress"
-                  color="accent"
-                  size="sm"
-                  value={progressPct}
-                >
-                  <ProgressBar.Track className="h-[4px] rounded-full bg-default/70">
-                    <ProgressBar.Fill />
-                  </ProgressBar.Track>
-                </ProgressBar>
-                <div className="flex justify-between text-[12px] leading-[16px] font-medium text-muted tabular-nums">
-                  <span>{duration && position !== null ? formatMmSs(position) : "--:--"}</span>
-                  <span>{duration ? formatMmSs(duration) : "--:--"}</span>
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <Button
-                  className="h-[32px] gap-[8px] rounded-[12px] px-[16px] text-[12px] leading-[16px] font-semibold"
-                  isDisabled={!track?.track_url}
-                  size="sm"
-                  variant="primary"
-                  onPress={() => {
-                    if (track?.track_url) onOpenExternalUrl(track.track_url);
-                  }}
-                >
-                  <ExternalLink className="size-[16px]" />
-                  Apple Music
-                </Button>
+            <div className="mt-auto flex flex-col gap-[8px]">
+              <ProgressBar
+                aria-label="Track playback progress"
+                color="accent"
+                size="sm"
+                value={progressPct}
+              >
+                <ProgressBar.Track className="h-[4px] rounded-full bg-default/70">
+                  <ProgressBar.Fill />
+                </ProgressBar.Track>
+              </ProgressBar>
+              <div className="flex justify-between text-[12px] leading-[16px] font-medium text-muted tabular-nums">
+                <span>{duration && position !== null ? formatMmSs(position) : "--:--"}</span>
+                <span>{duration ? formatMmSs(duration) : "--:--"}</span>
               </div>
             </div>
           </div>

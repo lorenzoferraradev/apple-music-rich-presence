@@ -311,11 +311,7 @@ export default function App() {
         {/* Main Content */}
         <main className="app-scroll overflow-y-auto p-[24px]">
           {activeView === "now-playing" ? (
-            <NowPlayingView
-              nowSecs={nowSecs}
-              snapshot={snapshot}
-              onOpenExternalUrl={(url) => sendBridgeAction({ action: "open_external_url", url })}
-            />
+            <NowPlayingView nowSecs={nowSecs} snapshot={snapshot} />
           ) : activeView === "settings" ? (
             <SettingsView
               snapshot={snapshot}
