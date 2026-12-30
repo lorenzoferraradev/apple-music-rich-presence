@@ -77,17 +77,17 @@ export function NowPlayingView({
       <Card.Content className="relative z-10 grid h-full grid-cols-2 gap-0 p-0">
         {/* Left l × l half: Album Cover with hover download overlay */}
         <div className="p-[16px]">
-          <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] bg-surface-secondary shadow-md">
+          <div className="group relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] bg-surface-secondary shadow-md [clip-path:inset(0_round_12px)]">
             {track?.artwork_url ? (
               <>
                 <img
                   alt="Album artwork"
-                  className="size-full object-cover"
+                  className="size-full rounded-[12px] object-cover"
                   src={track.artwork_url}
                 />
                 <button
                   aria-label="Download cover"
-                  className="absolute inset-0 flex cursor-pointer flex-col items-center justify-center gap-[8px] bg-black/60 text-white opacity-0 backdrop-blur-[2px] transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute inset-0 flex cursor-pointer flex-col items-center justify-center gap-[8px] overflow-hidden rounded-[12px] bg-black/60 text-white opacity-0 backdrop-blur-[2px] transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100"
                   type="button"
                   onClick={() =>
                     onDownloadCover(track.artwork_url!, track.title, track.artist)
