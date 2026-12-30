@@ -448,11 +448,15 @@ fn run_worker_loop(
                     track_url: metadata.and_then(|m| m.track_url.clone()),
                     artist_url: metadata.and_then(|m| m.artist_url.clone()),
                     album_url: metadata.and_then(|m| {
-                        m.album_url.clone().or_else(|| {
-                            m.track_url
-                                .as_deref()
-                                .and_then(ui_bridge::derive_album_url)
-                        })
+                        m.album_url
+                            .as_deref()
+                            .and_then(ui_bridge::derive_album_url)
+                            .or_else(|| m.album_url.clone())
+                            .or_else(|| {
+                                m.track_url
+                                    .as_deref()
+                                    .and_then(ui_bridge::derive_album_url)
+                            })
                     }),
                     metadata_source,
                     position_secs,

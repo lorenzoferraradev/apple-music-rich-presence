@@ -12,6 +12,9 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::autostart;
 use crate::cache::CacheStats;
@@ -285,16 +288,58 @@ fn dispatch_action(
             if !url.starts_with("https://") {
                 return BridgeResponse::err("only https:// links are allowed");
             }
-            let _ = Command::new("explorer.exe").arg(url).spawn();
-            snapshot_response(shared_state)
+            match open_shell_uri(&url) {
+                Ok(()) => snapshot_response(shared_state),
+                Err(err) => BridgeResponse::err(err),
+            }
         }
         UiAction::OpenAppleMusic { url } => match to_apple_music_app_uri(url.as_deref()) {
-            Ok(uri) => {
-                let _ = Command::new("explorer.exe").arg(&uri).spawn();
-                snapshot_response(shared_state)
-            }
+            Ok(uri) => match open_shell_uri(&uri) {
+                Ok(()) => snapshot_response(shared_state),
+                Err(err) => BridgeResponse::err(err),
+            },
             Err(err) => BridgeResponse::err(err),
         },
+    }
+}
+
+fn open_shell_uri(uri: &str) -> Result<(), String> {
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let target: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if (hinst.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!("failed to open URI (ShellExecuteW code {})", hinst.0 as isize))
+    }
+}
+
+/// Removes iTunes tracking query parameters (`uo=...`) while preserving functional ones like `i=<trackId>`.
+fn strip_uo_query_param(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.starts_with("uo="))
+        .collect();
+
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
     }
 }
 
@@ -305,20 +350,22 @@ pub fn to_apple_music_app_uri(url: Option<&str>) -> Result<String, String> {
         return Ok("music://".to_string());
     };
 
-    if let Some(rest) = raw.strip_prefix("https://music.apple.com/") {
+    let cleaned = strip_uo_query_param(raw);
+
+    if let Some(rest) = cleaned.strip_prefix("https://music.apple.com/") {
         return Ok(format!("musics://music.apple.com/{rest}"));
     }
-    if let Some(rest) = raw.strip_prefix("https://itunes.apple.com/") {
+    if let Some(rest) = cleaned.strip_prefix("https://itunes.apple.com/") {
         return Ok(format!("musics://itunes.apple.com/{rest}"));
     }
-    if let Some(rest) = raw.strip_prefix("http://music.apple.com/") {
+    if let Some(rest) = cleaned.strip_prefix("http://music.apple.com/") {
         return Ok(format!("music://music.apple.com/{rest}"));
     }
-    if let Some(rest) = raw.strip_prefix("http://itunes.apple.com/") {
+    if let Some(rest) = cleaned.strip_prefix("http://itunes.apple.com/") {
         return Ok(format!("music://itunes.apple.com/{rest}"));
     }
-    if raw.starts_with("music://") || raw.starts_with("musics://") {
-        return Ok(raw.to_string());
+    if cleaned.starts_with("music://") || cleaned.starts_with("musics://") {
+        return Ok(cleaned);
     }
 
     Err("only Apple Music links are allowed".to_string())
@@ -482,11 +529,11 @@ mod tests {
     #[test]
     fn to_apple_music_app_uri_converts_web_links_and_rejects_other_hosts() {
         assert_eq!(
-            to_apple_music_app_uri(Some("https://music.apple.com/us/album/foo/123?i=456")),
+            to_apple_music_app_uri(Some("https://music.apple.com/us/album/foo/123?i=456&uo=4")),
             Ok("musics://music.apple.com/us/album/foo/123?i=456".to_string())
         );
         assert_eq!(
-            to_apple_music_app_uri(Some("https://itunes.apple.com/us/artist/foo/789")),
+            to_apple_music_app_uri(Some("https://itunes.apple.com/us/artist/foo/789?uo=4")),
             Ok("musics://itunes.apple.com/us/artist/foo/789".to_string())
         );
         assert_eq!(

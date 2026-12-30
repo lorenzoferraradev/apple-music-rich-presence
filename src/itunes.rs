@@ -271,6 +271,12 @@ fn collection_to_track_metadata(
         .or(result.artwork_url60.as_deref())
         .map(|url| upgrade_artwork_url(url, ARTWORK_SIZE_PX));
 
+    let album_url = result
+        .collection_view_url
+        .as_deref()
+        .and_then(crate::ui_bridge::derive_album_url)
+        .or_else(|| result.collection_view_url.clone());
+
     TrackMetadata {
         artwork_url,
         track_url: result
@@ -278,7 +284,7 @@ fn collection_to_track_metadata(
             .clone()
             .or_else(|| result.track_view_url.clone()),
         artist_url: result.artist_view_url.clone(),
-        album_url: result.collection_view_url.clone(),
+        album_url,
         matched_title: fallback_title.to_string(),
         matched_artist: result
             .artist_name
@@ -301,11 +307,17 @@ fn to_track_metadata(result: &ItunesTrackResult) -> TrackMetadata {
         .clone()
         .or_else(|| result.collection_view_url.clone());
 
+    let album_url = result
+        .collection_view_url
+        .as_deref()
+        .and_then(crate::ui_bridge::derive_album_url)
+        .or_else(|| result.collection_view_url.clone());
+
     TrackMetadata {
         artwork_url,
         track_url,
         artist_url: result.artist_view_url.clone(),
-        album_url: result.collection_view_url.clone(),
+        album_url,
         matched_title: result.track_name.clone().unwrap_or_default(),
         matched_artist: result.artist_name.clone().unwrap_or_default(),
         matched_album: result.collection_name.clone(),
