@@ -166,49 +166,54 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-      {/* Custom Frameless Titlebar (fixed-size non-resizable window) */}
-      <header className="relative flex h-10 shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-3 select-none">
-
+      {/*
+        Custom Frameless Titlebar (fixed-size non-resizable window)
+        Outer Win11 DWMWCP_ROUND radius x = 8px, header height = 40px (5 × 8)
+        Uniform padding y = 4px (0.5 × 8) => inner items = 32px × 32px (4 × 8)
+        Concentric inner radius x - y = 8px - 4px = 4px (0.5 × 8)
+        Uses inset shadow hairline instead of border-b so top/bottom spacing stay equal (4px / 4px)
+      */}
+      <header className="relative flex h-[40px] shrink-0 items-center justify-between bg-surface-secondary p-[4px] shadow-[inset_0_-1px_0_var(--border)] select-none">
         {/* Draggable brand/title region */}
         <div
-          className="flex h-full min-w-0 flex-1 items-center gap-2.5 pr-3"
+          className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
           onMouseDown={handleTitlebarDrag}
         >
-          <div className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground shadow-sm">
-            <Music2 className="size-3.5" />
+          <div className="flex size-[32px] shrink-0 items-center justify-center rounded-[4px] bg-accent text-accent-foreground shadow-sm">
+            <Music2 className="size-[16px]" />
           </div>
-          <span className="truncate text-xs font-bold tracking-tight text-foreground">
+          <span className="truncate text-[12px] leading-[16px] font-bold tracking-tight text-foreground">
             Apple Music Rich Presence
           </span>
-          <span className="text-[11px] font-medium text-muted">
+          <span className="text-[12px] leading-[16px] font-medium text-muted">
             v{snapshot?.app_version || "0.1.0"}
           </span>
         </div>
 
         {/* HeroUI v3 Window Controls (Minimize + Close, no Maximize) */}
         <div
-          className="relative z-10 flex items-center gap-1.5"
+          className="relative z-10 flex items-center gap-[4px]"
           onMouseDown={(event) => event.stopPropagation()}
         >
           <Button
             isIconOnly
             aria-label="Minimize window"
-            className="h-7 w-7 min-w-7 rounded-lg text-muted hover:text-foreground"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-[4px] p-0 text-muted hover:text-foreground"
             size="sm"
             variant="ghost"
             onPress={() => sendBridgeAction({ action: "window_minimize" })}
           >
-            <Minus className="size-3.5" />
+            <Minus className="m-0! size-[16px]" />
           </Button>
           <Button
             isIconOnly
             aria-label="Close dashboard"
-            className="h-7 w-7 min-w-7 rounded-lg"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-[4px] p-0"
             size="sm"
             variant="danger-soft"
             onPress={() => sendBridgeAction({ action: "window_close" })}
           >
-            <X className="size-3.5" />
+            <X className="m-0! size-[16px]" />
           </Button>
         </div>
       </header>
