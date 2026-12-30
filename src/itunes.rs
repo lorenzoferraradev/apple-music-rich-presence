@@ -325,9 +325,9 @@ fn to_track_metadata(result: &ItunesTrackResult) -> TrackMetadata {
     }
 }
 
-fn upgrade_artwork_url(url: &str, size: u32) -> String {
+pub(crate) fn upgrade_artwork_url(url: &str, size: u32) -> String {
     let target = format!("{size}x{size}bb");
-    for pattern in ["100x100bb", "60x60bb", "30x30bb"] {
+    for pattern in ["600x600bb", "100x100bb", "60x60bb", "30x30bb"] {
         if url.contains(pattern) {
             return url.replace(pattern, &target);
         }

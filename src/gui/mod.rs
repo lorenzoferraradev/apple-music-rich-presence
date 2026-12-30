@@ -26,8 +26,11 @@ use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::instance::SingleInstanceGuard;
+use crate::itunes::upgrade_artwork_url;
 use crate::tray::generate_icon_rgba;
 use crate::ui_bridge::{UiAction, UiBridgeClient};
+
+const COVER_DOWNLOAD_SIZE_PX: u32 = 3000;
 
 const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../../ui/dist/assets/app.js");
@@ -250,14 +253,7 @@ fn spawn_download_cover(
                 .build()
                 .map_err(|err| format!("failed to build HTTP client: {err}"))?;
 
-            let bytes = client
-                .get(&url)
-                .send()
-                .map_err(|err| format!("download failed: {err}"))?
-                .error_for_status()
-                .map_err(|err| format!("download failed: {err}"))?
-                .bytes()
-                .map_err(|err| format!("failed to read cover image: {err}"))?;
+            let bytes = fetch_cover_bytes(&client, &url)?;
 
             fs::write(&dest_path, &bytes)
                 .map_err(|err| format!("failed to save file: {err}"))?;
@@ -283,6 +279,35 @@ fn spawn_download_cover(
             }
         }
     });
+}
+
+fn high_res_cover_url(url: &str) -> String {
+    upgrade_artwork_url(url, COVER_DOWNLOAD_SIZE_PX)
+}
+
+fn fetch_cover_bytes(client: &Client, original_url: &str) -> Result<Vec<u8>, String> {
+    let hi_res_url = high_res_cover_url(original_url);
+
+    let download = |target: &str| -> Result<Vec<u8>, String> {
+        let bytes = client
+            .get(target)
+            .send()
+            .map_err(|err| format!("download failed: {err}"))?
+            .error_for_status()
+            .map_err(|err| format!("download failed: {err}"))?
+            .bytes()
+            .map_err(|err| format!("failed to read cover image: {err}"))?;
+        Ok(bytes.to_vec())
+    };
+
+    if hi_res_url != original_url {
+        match download(&hi_res_url) {
+            Ok(bytes) => return Ok(bytes),
+            Err(_) => return download(original_url),
+        }
+    }
+
+    download(original_url)
 }
 
 fn sanitize_cover_filename(artist: &str, title: &str) -> String {
@@ -477,5 +502,17 @@ mod tests {
         );
         assert_eq!(sanitize_cover_filename("", ""), "album-cover.jpg");
         assert_eq!(sanitize_cover_filename("Daft Punk", ""), "Daft Punk.jpg");
+    }
+
+    #[test]
+    fn high_res_cover_url_upgrades_600px_to_3000px_and_leaves_others_unchanged() {
+        assert_eq!(
+            high_res_cover_url("https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cover.jpg/600x600bb.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cover.jpg/3000x3000bb.jpg"
+        );
+        assert_eq!(
+            high_res_cover_url("https://example.com/custom-cover.jpg"),
+            "https://example.com/custom-cover.jpg"
+        );
     }
 }
