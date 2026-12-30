@@ -395,7 +395,7 @@ impl DiscordPresence {
         let display_type = match payload.display_style {
             DisplayStyle::AppName => StatusDisplayType::Name,
             DisplayStyle::Artist => StatusDisplayType::State,
-            DisplayStyle::Track => StatusDisplayType::Details,
+            DisplayStyle::Track | DisplayStyle::TrackArtist => StatusDisplayType::Details,
         };
 
         let mut activity = Activity::new()
@@ -533,8 +533,25 @@ pub fn build_presence_payload(
         return None;
     }
 
-    let details = sanitize_discord_text(&track.title, MAX_DISCORD_TEXT_LEN)?;
-    let state = sanitize_discord_text(&track.artist, MAX_DISCORD_TEXT_LEN)?;
+    let title = sanitize_discord_text(&track.title, MAX_DISCORD_TEXT_LEN)?;
+    let artist = sanitize_discord_text(&track.artist, MAX_DISCORD_TEXT_LEN)?;
+
+    let (details, state) = match display_style {
+        DisplayStyle::TrackArtist => {
+            let combined = sanitize_discord_text(
+                &format!("{} - {}", track.title.trim(), track.artist.trim()),
+                MAX_DISCORD_TEXT_LEN,
+            )?;
+            let secondary = if !track.album.trim().is_empty() {
+                sanitize_discord_text(&track.album, MAX_DISCORD_TEXT_LEN)
+                    .unwrap_or_else(|| "Apple Music".to_string())
+            } else {
+                "Apple Music".to_string()
+            };
+            (combined, secondary)
+        }
+        _ => (title, artist),
+    };
 
     let large_image = metadata.and_then(|m| m.artwork_url.clone());
     let hover_source = if !track.album.trim().is_empty() {
@@ -657,6 +674,49 @@ mod tests {
 
         assert_eq!(p_app.button, None);
         assert!(!p_app.is_equivalent(&p_artist));
+    }
+
+    #[test]
+    fn builds_track_artist_display_style_payload() {
+        let track = sample_track(PlaybackStatus::Playing, None);
+        let meta = sample_metadata();
+
+        let p_track = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::Track,
+            true,
+        )
+        .unwrap();
+        let p_track_artist = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::TrackArtist,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(p_track_artist.details, "GIOVANE K - Visino Bianco");
+        assert_eq!(p_track_artist.state, "GIOVANE K - Single");
+        assert_eq!(p_track_artist.display_style, DisplayStyle::TrackArtist);
+        assert!(!p_track_artist.is_equivalent(&p_track));
+
+        let mut no_album_track = track;
+        no_album_track.album = String::new();
+        let p_fallback = build_presence_payload(
+            &no_album_track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::TrackArtist,
+            true,
+        )
+        .unwrap();
+        assert_eq!(p_fallback.state, "Apple Music");
     }
 
     #[test]

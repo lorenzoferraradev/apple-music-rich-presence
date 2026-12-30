@@ -1,5 +1,5 @@
 export type ThemeMode = "dark" | "light";
-export type DisplayStyle = "app_name" | "artist" | "track";
+export type DisplayStyle = "app_name" | "artist" | "track" | "track_artist";
 
 export interface UserSettings {
   enabled: boolean;

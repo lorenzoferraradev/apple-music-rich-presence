@@ -146,33 +146,43 @@ export function SettingsView({
           </Card.Title>
         </Card.Header>
         <Card.Content className="flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2.5">
             <div>
               <div className="text-sm font-semibold text-foreground">Status display style</div>
               <div className="text-xs text-muted">
-                Choose what appears next to &ldquo;Listening to...&rdquo;
+                Choose what appears next to &ldquo;Listening to...&rdquo; in server member lists
               </div>
             </div>
             <Tabs
+              className="w-fit"
               selectedKey={displayStyle}
               onSelectionChange={(key) => {
-                if (key === "app_name" || key === "artist" || key === "track") {
+                if (
+                  key === "app_name" ||
+                  key === "artist" ||
+                  key === "track" ||
+                  key === "track_artist"
+                ) {
                   onSetDisplayStyle(key);
                 }
               }}
             >
               <Tabs.ListContainer>
                 <Tabs.List aria-label="Status display style">
-                  <Tabs.Tab id="app_name">
+                  <Tabs.Tab className="whitespace-nowrap" id="app_name">
                     Apple Music
                     <Tabs.Indicator />
                   </Tabs.Tab>
-                  <Tabs.Tab id="artist">
+                  <Tabs.Tab className="whitespace-nowrap" id="artist">
                     Artist
                     <Tabs.Indicator />
                   </Tabs.Tab>
-                  <Tabs.Tab id="track">
+                  <Tabs.Tab className="whitespace-nowrap" id="track">
                     Track
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab className="whitespace-nowrap" id="track_artist">
+                    Track - Artist
                     <Tabs.Indicator />
                   </Tabs.Tab>
                 </Tabs.List>

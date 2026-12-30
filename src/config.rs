@@ -31,6 +31,7 @@ pub enum DisplayStyle {
     AppName,
     Artist,
     Track,
+    TrackArtist,
 }
 
 /// Persistent user preferences stored in `%APPDATA%\apple-music-rich-presence\config.toml`.
@@ -371,6 +372,11 @@ mod tests {
         settings.save_to(&path).unwrap();
         let loaded = UserSettings::load_from(&path);
         assert_eq!(loaded, settings);
+
+        settings.display_style = DisplayStyle::TrackArtist;
+        settings.save_to(&path).unwrap();
+        let loaded_track_artist = UserSettings::load_from(&path);
+        assert_eq!(loaded_track_artist.display_style, DisplayStyle::TrackArtist);
 
         let _ = fs::remove_file(path);
     }
