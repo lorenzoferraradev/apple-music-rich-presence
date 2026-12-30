@@ -1,18 +1,25 @@
 use std::borrow::Cow;
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
+use reqwest::blocking::Client;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Icon as WindowIcon, ResizeDirection, Window, WindowBuilder};
+use tao::window::{Icon as WindowIcon, Window, WindowBuilder};
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_ROUND,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
@@ -26,16 +33,21 @@ const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../../ui/dist/assets/app.js");
 const APP_CSS: &[u8] = include_bytes!("../../ui/dist/assets/app.css");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum WindowControl {
     Drag,
     Minimize,
     Close,
-    Resize(ResizeDirection),
+    DownloadCover {
+        url: String,
+        title: String,
+        artist: String,
+    },
 }
 
 enum GuiEvent {
     BridgeResponse(String),
+    GuiNotice { message: String, is_error: bool },
     WindowControl(WindowControl),
 }
 
@@ -85,9 +97,8 @@ pub fn run_gui() -> Result<(), String> {
     let window = WindowBuilder::new()
         .with_title("Apple Music Rich Presence")
         .with_inner_size(LogicalSize::new(920.0, 620.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
         .with_decorations(false)
-        .with_resizable(true)
+        .with_resizable(false)
         .with_maximizable(false)
         .with_undecorated_shadow(true)
         .with_window_icon(Some(window_icon))
@@ -98,6 +109,7 @@ pub fn run_gui() -> Result<(), String> {
 
     let web_context = Box::leak(Box::new(WebContext::new(Some(webview2_data_dir()))));
     let ipc_proxy = event_loop.create_proxy();
+    let notice_proxy = event_loop.create_proxy();
 
     let webview = WebViewBuilder::new_with_web_context(web_context)
         .with_custom_protocol("amrp".into(), |_webview_id, request| {
@@ -123,6 +135,15 @@ pub fn run_gui() -> Result<(), String> {
                 let script = format!("window.__onBridgeResponse({json});");
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(GuiEvent::GuiNotice { message, is_error }) => {
+                let payload = serde_json::json!({
+                    "message": message,
+                    "isError": is_error,
+                })
+                .to_string();
+                let script = format!("window.__onGuiNotice({payload});");
+                let _ = webview.evaluate_script(&script);
+            }
             Event::UserEvent(GuiEvent::WindowControl(ctrl)) => match ctrl {
                 WindowControl::Drag => {
                     let _ = window.drag_window();
@@ -133,8 +154,8 @@ pub fn run_gui() -> Result<(), String> {
                 WindowControl::Close => {
                     *control_flow = ControlFlow::Exit;
                 }
-                WindowControl::Resize(dir) => {
-                    let _ = window.drag_resize_window(dir);
+                WindowControl::DownloadCover { url, title, artist } => {
+                    spawn_download_cover(window.hwnd(), url, title, artist, notice_proxy.clone());
                 }
             },
             Event::WindowEvent {
@@ -176,21 +197,171 @@ fn parse_window_control(raw: &str) -> Option<WindowControl> {
         "window_drag" => Some(WindowControl::Drag),
         "window_minimize" => Some(WindowControl::Minimize),
         "window_close" => Some(WindowControl::Close),
-        "window_resize" => {
-            let dir = match value.get("direction")?.as_str()? {
-                "n" => ResizeDirection::North,
-                "s" => ResizeDirection::South,
-                "e" => ResizeDirection::East,
-                "w" => ResizeDirection::West,
-                "ne" => ResizeDirection::NorthEast,
-                "nw" => ResizeDirection::NorthWest,
-                "se" => ResizeDirection::SouthEast,
-                "sw" => ResizeDirection::SouthWest,
-                _ => return None,
-            };
-            Some(WindowControl::Resize(dir))
+        "window_download_cover" => {
+            let url = value.get("url")?.as_str()?.trim().to_string();
+            if url.is_empty() {
+                return None;
+            }
+            let title = value
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let artist = value
+                .get("artist")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            Some(WindowControl::DownloadCover { url, title, artist })
         }
         _ => None,
+    }
+}
+
+fn spawn_download_cover(
+    hwnd_raw: isize,
+    url: String,
+    title: String,
+    artist: String,
+    proxy: EventLoopProxy<GuiEvent>,
+) {
+    thread::spawn(move || {
+        if !url.starts_with("https://") {
+            let _ = proxy.send_event(GuiEvent::GuiNotice {
+                message: "Only HTTPS cover URLs can be downloaded".to_string(),
+                is_error: true,
+            });
+            return;
+        }
+
+        let default_name = sanitize_cover_filename(&artist, &title);
+        let dest_path = match prompt_save_cover_path(hwnd_raw, &default_name) {
+            Some(path) => path,
+            None => return,
+        };
+
+        let result = (|| -> Result<(), String> {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(15))
+                .user_agent(concat!(
+                    "apple-music-rich-presence/",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .build()
+                .map_err(|err| format!("failed to build HTTP client: {err}"))?;
+
+            let bytes = client
+                .get(&url)
+                .send()
+                .map_err(|err| format!("download failed: {err}"))?
+                .error_for_status()
+                .map_err(|err| format!("download failed: {err}"))?
+                .bytes()
+                .map_err(|err| format!("failed to read cover image: {err}"))?;
+
+            fs::write(&dest_path, &bytes)
+                .map_err(|err| format!("failed to save file: {err}"))?;
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                let file_name = dest_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("cover.jpg");
+                let _ = proxy.send_event(GuiEvent::GuiNotice {
+                    message: format!("Cover saved to {file_name}"),
+                    is_error: false,
+                });
+            }
+            Err(err) => {
+                let _ = proxy.send_event(GuiEvent::GuiNotice {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
+    });
+}
+
+fn sanitize_cover_filename(artist: &str, title: &str) -> String {
+    let raw = match (artist.trim(), title.trim()) {
+        ("", "") => "album-cover".to_string(),
+        (a, "") => a.to_string(),
+        ("", t) => t.to_string(),
+        (a, t) => format!("{a} - {t}"),
+    };
+
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => ' ',
+            other => other,
+        })
+        .collect();
+
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let stem = if trimmed.is_empty() {
+        "album-cover"
+    } else {
+        trimmed
+    };
+
+    format!("{stem}.jpg")
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn prompt_save_cover_path(hwnd_raw: isize, default_filename: &str) -> Option<PathBuf> {
+    const MAX_BUF: usize = 4096;
+    let mut file_buf = vec![0u16; MAX_BUF];
+    let initial: Vec<u16> = default_filename.encode_utf16().collect();
+    let copy_len = initial.len().min(MAX_BUF - 1);
+    file_buf[..copy_len].copy_from_slice(&initial[..copy_len]);
+
+    let filter = to_wide_null("JPEG Image (*.jpg)\0*.jpg\0All Files (*.*)\0*.*\0");
+    let def_ext = to_wide_null("jpg");
+    let title = to_wide_null("Save Album Cover");
+
+    let initial_dir_wide = env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Downloads"))
+        .filter(|p| p.is_dir())
+        .and_then(|p| p.to_str().map(to_wide_null));
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: HWND(hwnd_raw as *mut core::ffi::c_void),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: MAX_BUF as u32,
+        lpstrInitialDir: initial_dir_wide
+            .as_ref()
+            .map(|w| PCWSTR(w.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
+        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+        ..Default::default()
+    };
+
+    let accepted = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
+    if !accepted {
+        return None;
+    }
+
+    let nul_pos = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul_pos]);
+    if path_str.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
     }
 }
 
@@ -281,22 +452,30 @@ mod tests {
             Some(WindowControl::Close)
         );
         assert_eq!(
-            parse_window_control(r#"{"action":"window_resize","direction":"n"}"#),
-            Some(WindowControl::Resize(ResizeDirection::North))
+            parse_window_control(
+                r#"{"action":"window_download_cover","url":"https://is1-ssl.mzstatic.com/cover.jpg","title":"Song","artist":"Artist"}"#
+            ),
+            Some(WindowControl::DownloadCover {
+                url: "https://is1-ssl.mzstatic.com/cover.jpg".to_string(),
+                title: "Song".to_string(),
+                artist: "Artist".to_string(),
+            })
         );
         assert_eq!(
-            parse_window_control(r#"{"action":"window_resize","direction":"ne"}"#),
-            Some(WindowControl::Resize(ResizeDirection::NorthEast))
-        );
-        assert_eq!(
-            parse_window_control(r#"{"action":"window_resize","direction":"sw"}"#),
-            Some(WindowControl::Resize(ResizeDirection::SouthWest))
-        );
-        assert_eq!(
-            parse_window_control(r#"{"action":"window_resize","direction":"invalid"}"#),
+            parse_window_control(r#"{"action":"window_download_cover","url":"   "}"#),
             None
         );
         assert_eq!(parse_window_control(r#"{"action":"get_state"}"#), None);
         assert_eq!(parse_window_control("not json"), None);
+    }
+
+    #[test]
+    fn sanitize_cover_filename_strips_invalid_windows_chars() {
+        assert_eq!(
+            sanitize_cover_filename("AC/DC", "Back: In *Black*?"),
+            "AC_DC - Back_ In _Black__.jpg"
+        );
+        assert_eq!(sanitize_cover_filename("", ""), "album-cover.jpg");
+        assert_eq!(sanitize_cover_filename("Daft Punk", ""), "Daft Punk.jpg");
     }
 }
