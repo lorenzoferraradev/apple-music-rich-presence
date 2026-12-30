@@ -1,8 +1,9 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -22,8 +23,8 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::MARGINS;
-use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
-use wry::{WebContext, WebViewBuilder};
+use wry::http::{header::{CACHE_CONTROL, CONTENT_TYPE}, Response, StatusCode};
+use wry::{RequestAsyncResponder, WebContext, WebViewBuilder};
 
 use crate::instance::SingleInstanceGuard;
 use crate::itunes::upgrade_artwork_url;
@@ -31,6 +32,8 @@ use crate::tray::generate_icon_rgba;
 use crate::ui_bridge::{UiAction, UiBridgeClient};
 
 const COVER_DOWNLOAD_SIZE_PX: u32 = 3000;
+const COVER_THUMB_SIZE_PX: u32 = 100;
+const MAX_THUMB_CACHE_ENTRIES: usize = 32;
 
 const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../../ui/dist/assets/app.js");
@@ -113,10 +116,16 @@ pub fn run_gui() -> Result<(), String> {
     let web_context = Box::leak(Box::new(WebContext::new(Some(webview2_data_dir()))));
     let ipc_proxy = event_loop.create_proxy();
     let notice_proxy = event_loop.create_proxy();
+    let thumb_cache: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
 
     let webview = WebViewBuilder::new_with_web_context(web_context)
-        .with_custom_protocol("amrp".into(), |_webview_id, request| {
-            serve_asset(request.uri().path())
+        .with_asynchronous_custom_protocol("amrp".into(), move |_webview_id, request, responder| {
+            let uri = request.uri();
+            if uri.path() == "/cover-thumb" {
+                respond_cover_thumb(uri.query(), Arc::clone(&thumb_cache), responder);
+            } else {
+                responder.respond(serve_asset(uri.path()));
+            }
         })
         .with_url("http://amrp.localhost/")
         .with_ipc_handler(move |request| {
@@ -390,6 +399,151 @@ fn prompt_save_cover_path(hwnd_raw: isize, default_filename: &str) -> Option<Pat
     }
 }
 
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == key {
+            return percent_decode(v);
+        }
+    }
+    None
+}
+
+fn is_allowed_artwork_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    host == "mzstatic.com" || host.ends_with(".mzstatic.com")
+}
+
+fn build_thumb_response(bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "image/jpeg")
+        .header(CACHE_CONTROL, "max-age=3600")
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Cow::Borrowed(&b"Internal Server Error"[..]))
+                .expect("fallback response must be valid")
+        })
+}
+
+fn build_status_response(status: StatusCode, body: &'static [u8]) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Cow::Borrowed(body))
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Cow::Borrowed(&b"Internal Server Error"[..]))
+                .expect("fallback response must be valid")
+        })
+}
+
+fn respond_cover_thumb(
+    query: Option<&str>,
+    cache: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    responder: RequestAsyncResponder,
+) {
+    let Some(raw_url) = query.and_then(|q| extract_query_param(q, "url")) else {
+        responder.respond(build_status_response(StatusCode::BAD_REQUEST, b"Missing url"));
+        return;
+    };
+
+    if !is_allowed_artwork_url(&raw_url) {
+        responder.respond(build_status_response(StatusCode::BAD_REQUEST, b"Disallowed host"));
+        return;
+    }
+
+    let thumb_url = upgrade_artwork_url(&raw_url, COVER_THUMB_SIZE_PX);
+
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&thumb_url)
+    {
+        responder.respond(build_thumb_response(cached.clone()));
+        return;
+    }
+
+    thread::spawn(move || {
+        let fetched = (|| -> Result<Vec<u8>, String> {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(5))
+                .user_agent(concat!(
+                    "apple-music-rich-presence/",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .build()
+                .map_err(|err| err.to_string())?;
+
+            let get_bytes = |target: &str| -> Result<Vec<u8>, String> {
+                client
+                    .get(target)
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .and_then(|r| r.bytes())
+                    .map(|b| b.to_vec())
+                    .map_err(|err| err.to_string())
+            };
+
+            match get_bytes(&thumb_url) {
+                Ok(bytes) => Ok(bytes),
+                Err(_) if thumb_url != raw_url => get_bytes(&raw_url),
+                Err(err) => Err(err),
+            }
+        })();
+
+        match fetched {
+            Ok(bytes) => {
+                if let Ok(mut guard) = cache.lock() {
+                    if guard.len() >= MAX_THUMB_CACHE_ENTRIES {
+                        guard.clear();
+                    }
+                    guard.insert(thumb_url, bytes.clone());
+                }
+                responder.respond(build_thumb_response(bytes));
+            }
+            Err(_) => {
+                responder.respond(build_status_response(StatusCode::BAD_GATEWAY, b"Fetch failed"));
+            }
+        }
+    });
+}
+
 fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     let (status, content_type, body): (StatusCode, &str, &'static [u8]) = match path {
         "/" | "" | "/index.html" => (StatusCode::OK, "text/html; charset=utf-8", INDEX_HTML),
@@ -514,5 +668,27 @@ mod tests {
             high_res_cover_url("https://example.com/custom-cover.jpg"),
             "https://example.com/custom-cover.jpg"
         );
+    }
+
+    #[test]
+    fn is_allowed_artwork_url_accepts_only_https_mzstatic_hosts() {
+        assert!(is_allowed_artwork_url(
+            "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg/600x600bb.jpg"
+        ));
+        assert!(is_allowed_artwork_url("https://mzstatic.com/cover.jpg"));
+        assert!(!is_allowed_artwork_url("http://is1-ssl.mzstatic.com/cover.jpg"));
+        assert!(!is_allowed_artwork_url("https://example.com/cover.jpg"));
+        assert!(!is_allowed_artwork_url("https://mzstatic.com.evil.com/cover.jpg"));
+        assert!(!is_allowed_artwork_url("https://user@is1-ssl.mzstatic.com/cover.jpg"));
+    }
+
+    #[test]
+    fn extract_query_param_decodes_encoded_urls() {
+        let query = "foo=1&url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Ffoo%20bar.jpg";
+        assert_eq!(
+            extract_query_param(query, "url").as_deref(),
+            Some("https://is1-ssl.mzstatic.com/foo bar.jpg")
+        );
+        assert_eq!(extract_query_param(query, "missing"), None);
     }
 }

@@ -1,6 +1,7 @@
 import { Card, ProgressBar } from "@heroui/react";
 import { Download, Music2 } from "lucide-react";
 import type { UiSnapshot } from "../bridge";
+import { LiquidBackdrop } from "./LiquidBackdrop";
 import { MarqueeText } from "./MarqueeText";
 
 interface NowPlayingViewProps {
@@ -66,14 +67,11 @@ export function NowPlayingView({
       Inner radius x - y = 12px (1.5 × 8) on Album Cover
       Title -> Status gap = 4px (0.5 × 8), Status -> Artist/Album gap = 8px (1 × 8) => 1:2 ratio
     */
-    <Card className="relative h-[320px] w-full max-w-[640px] gap-0 overflow-hidden rounded-[28px] p-0 shadow-surface">
-      {track?.artwork_url ? (
-        <div
-          className="pointer-events-none absolute -inset-[24px] bg-cover bg-center opacity-35 blur-2xl saturate-125 transition-all duration-500"
-          style={{ backgroundImage: `url("${track.artwork_url}")` }}
-        />
-      ) : null}
-      <div className="hero-backdrop-overlay pointer-events-none absolute inset-0" />
+    <Card className="relative h-[320px] w-full max-w-[640px] gap-0 overflow-hidden rounded-[28px] border border-border p-0 shadow-surface">
+      <LiquidBackdrop
+        artworkUrl={track?.artwork_url ?? null}
+        theme={snapshot?.settings.theme === "light" ? "light" : "dark"}
+      />
 
       <Card.Content className="relative z-10 grid h-full grid-cols-2 gap-0 p-0">
         {/* Left l × l half: Album Cover with hover download overlay */}
