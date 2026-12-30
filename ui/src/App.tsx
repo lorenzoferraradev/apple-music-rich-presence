@@ -1,0 +1,314 @@
+import { Button, Chip, Tabs } from "@heroui/react";
+import { Database, Disc3, Minus, Settings2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
+import appIconUrl from "./assets/app-icon.png";
+import {
+  sendBridgeAction,
+  subscribeBridge,
+  subscribeGuiNotice,
+  type DisplayStyle,
+  type ThemeMode,
+  type UiSnapshot,
+} from "./bridge";
+import { CacheView } from "./components/CacheView";
+import { NowPlayingView } from "./components/NowPlayingView";
+import { SettingsView } from "./components/SettingsView";
+
+type ActiveView = "now-playing" | "settings" | "cache";
+
+interface ToastState {
+  message: string;
+  isError: boolean;
+}
+
+export default function App() {
+  const [activeView, setActiveView] = useState<ActiveView>("now-playing");
+  const [snapshot, setSnapshot] = useState<UiSnapshot | null>(null);
+  const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, isError = false) => {
+    setToast({ message, isError });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const applyRootTheme = useCallback((mode: ThemeMode) => {
+    const root = document.documentElement;
+    root.classList.remove("dark", "light");
+    root.classList.add(mode);
+    root.dataset.theme = mode;
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeBridge((resp) => {
+      if (!resp.ok && resp.error) {
+        showToast(resp.error, true);
+        return;
+      }
+      if (resp.snapshot) {
+        setSnapshot(resp.snapshot);
+        const nextTheme: ThemeMode =
+          resp.snapshot.settings.theme === "light" ? "light" : "dark";
+        if (
+          !document.documentElement.classList.contains("theme-transitioning") &&
+          document.documentElement.dataset.theme !== nextTheme
+        ) {
+          applyRootTheme(nextTheme);
+        }
+      }
+    });
+    const unsubscribeNotice = subscribeGuiNotice((notice) => {
+      showToast(notice.message, notice.isError);
+    });
+
+    sendBridgeAction({ action: "get_state" });
+    const pollId = window.setInterval(() => {
+      sendBridgeAction({ action: "get_state" });
+    }, 1000);
+    const tickId = window.setInterval(() => {
+      setNowSecs(Date.now() / 1000);
+    }, 1000);
+
+    return () => {
+      unsubscribe();
+      unsubscribeNotice();
+      window.clearInterval(pollId);
+      window.clearInterval(tickId);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, [applyRootTheme, showToast]);
+
+  const handleSetTheme = (theme: ThemeMode) => {
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, theme } } : prev
+    );
+    sendBridgeAction({ action: "set_theme", theme });
+
+    if (document.documentElement.dataset.theme === theme) {
+      return;
+    }
+
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (updateCallback: () => void) => { finished: Promise<void> };
+    };
+
+    if (!prefersReducedMotion && typeof doc.startViewTransition === "function") {
+      const root = document.documentElement;
+      root.classList.add("theme-transitioning");
+      const transition = doc.startViewTransition(() => {
+        flushSync(() => {
+          applyRootTheme(theme);
+        });
+      });
+      transition.finished.finally(() => {
+        root.classList.remove("theme-transitioning");
+      });
+    } else {
+      applyRootTheme(theme);
+    }
+  };
+
+  const handleSetEnabled = (enabled: boolean) => {
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, enabled } } : prev
+    );
+    sendBridgeAction({ action: "set_enabled", enabled });
+    showToast(enabled ? "Rich Presence enabled" : "Rich Presence disabled");
+  };
+
+  const handleSetAutostart = (enabled: boolean) => {
+    sendBridgeAction({ action: "set_autostart", enabled });
+  };
+
+  const handleSetDisplayStyle = (display_style: DisplayStyle) => {
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, display_style } } : prev
+    );
+    sendBridgeAction({ action: "set_display_style", display_style });
+    showToast("Status display style updated");
+  };
+
+  const handleSetShowButton = (show_button: boolean) => {
+    sendBridgeAction({ action: "set_show_button", show_button });
+    showToast("Button preference saved");
+  };
+
+  const handleSetDebounceSecs = (debounce_secs: number) => {
+    sendBridgeAction({ action: "set_debounce_secs", debounce_secs });
+    showToast(`Debounce set to ${debounce_secs}s`);
+  };
+
+  const navItems: { id: ActiveView; label: string; icon: typeof Disc3 }[] = [
+    { id: "now-playing", label: "Now Playing", icon: Disc3 },
+    { id: "settings", label: "Settings", icon: Settings2 },
+    { id: "cache", label: "Cache & Logs", icon: Database },
+  ];
+
+  const handleTitlebarDrag = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    sendBridgeAction({ action: "window_drag" });
+  };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+      {/*
+        Custom Frameless Titlebar (fixed-size non-resizable window)
+        Total header height = 48px (7pt + 32 + 8pb + 1border); window = 904 × 400 (48 + 16 + 320 + 16)
+        Right 32px buttons: 8px top (1 inset + 7pt), 8px bottom, 8px right, 4px gap
+        Left 24px icon: 12px top (1 inset + 7pt + 4), 12px bottom (4 + 8pb), 12px left
+      */}
+      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary pt-[7px] pr-[8px] pb-[8px] pl-[12px] select-none">
+        {/* Draggable brand/title region */}
+        <div
+          className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
+          onMouseDown={handleTitlebarDrag}
+        >
+          <img
+            alt="Apple Music Rich Presence"
+            className="size-[24px] shrink-0 object-contain"
+            draggable={false}
+            src={appIconUrl}
+          />
+          <span className="truncate text-[12px] leading-[16px] font-bold tracking-tight text-foreground">
+            Apple Music Rich Presence
+          </span>
+          <span className="text-[12px] leading-[16px] font-medium text-muted">
+            v{snapshot?.app_version || "1.0"}
+          </span>
+        </div>
+
+        {/* HeroUI v3 Window Controls (Minimize + Close, no Maximize) */}
+        <div
+          className="relative z-10 flex items-center gap-[4px]"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <Button
+            isIconOnly
+            aria-label="Minimize window"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-full p-0 text-muted hover:text-foreground"
+            size="sm"
+            variant="ghost"
+            onPress={() => sendBridgeAction({ action: "window_minimize" })}
+          >
+            <Minus className="m-0! size-[16px]" />
+          </Button>
+          <Button
+            isIconOnly
+            aria-label="Close dashboard"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-full p-0"
+            size="sm"
+            variant="danger-soft"
+            onPress={() => sendBridgeAction({ action: "window_close" })}
+          >
+            <X className="m-0! size-[16px]" />
+          </Button>
+        </div>
+      </header>
+
+      <div className="grid min-h-0 flex-1 grid-cols-[232px_1fr]">
+        {/* Sidebar */}
+        <aside className="flex flex-col justify-center border-r border-border bg-surface-secondary px-3.5 py-4">
+          <Tabs
+            align="start"
+            className="w-full"
+            orientation="vertical"
+            selectedKey={activeView}
+            onSelectionChange={(key) => {
+              if (key === "now-playing" || key === "settings" || key === "cache") {
+                setActiveView(key);
+              }
+            }}
+          >
+            <Tabs.ListContainer className="w-full">
+              <Tabs.List aria-label="Main navigation" className="w-full">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Tabs.Tab
+                      key={item.id}
+                      className="gap-2.5 px-3 font-semibold"
+                      id={item.id}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      {item.label}
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                  );
+                })}
+              </Tabs.List>
+            </Tabs.ListContainer>
+          </Tabs>
+        </aside>
+
+        {/* Main Content */}
+        <main
+          className={
+            activeView === "now-playing" || activeView === "cache"
+              ? "overflow-hidden p-[16px]"
+              : "app-scroll overflow-y-auto p-[16px]"
+          }
+        >
+          {activeView === "now-playing" ? (
+            <NowPlayingView
+              nowSecs={nowSecs}
+              snapshot={snapshot}
+              onDownloadCover={(url, title, artist) =>
+                sendBridgeAction({ action: "window_download_cover", url, title, artist })
+              }
+              onOpenAppleMusic={(url) => sendBridgeAction({ action: "open_apple_music", url })}
+            />
+          ) : activeView === "settings" ? (
+            <SettingsView
+              snapshot={snapshot}
+              onSetAutostart={handleSetAutostart}
+              onSetDebounceSecs={handleSetDebounceSecs}
+              onSetDisplayStyle={handleSetDisplayStyle}
+              onSetEnabled={handleSetEnabled}
+              onSetShowButton={handleSetShowButton}
+              onSetTheme={handleSetTheme}
+            />
+          ) : (
+            <CacheView
+              snapshot={snapshot}
+              onClearCache={() => {
+                sendBridgeAction({ action: "clear_cache" });
+                showToast("Metadata cache cleared");
+              }}
+              onClearLogs={() => {
+                sendBridgeAction({ action: "clear_logs" });
+                showToast("App logs cleared");
+              }}
+              onOpenCacheFolder={() => sendBridgeAction({ action: "open_cache_folder" })}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Toast Notification */}
+      {toast ? (
+        <div className="pointer-events-none fixed right-5 bottom-5 z-50">
+          <Chip
+            className="shadow-lg"
+            color={toast.isError ? "danger" : "default"}
+            size="md"
+            variant="primary"
+          >
+            <Chip.Label>{toast.message}</Chip.Label>
+          </Chip>
+        </div>
+      ) : null}
+    </div>
+  );
+}

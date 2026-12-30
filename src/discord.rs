@@ -9,12 +9,14 @@ use discord_rich_presence::{
 use serde_json::{Value, json};
 
 use crate::cache::TrackMetadata;
+use crate::config::DisplayStyle;
 use crate::media::{PlaybackStatus, TimelineInfo, TrackInfo};
 
 const MAX_DISCORD_TEXT_LEN: usize = 128;
 const BUTTON_LABEL: &str = "Listen on Apple Music";
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const TIMESTAMP_JITTER_TOLERANCE_SECS: i64 = 3;
+#[cfg(test)]
 pub const PRESENCE_DEBOUNCE_MS: u64 = 2_000;
 pub const PRESENCE_COOLDOWN_MS: u64 = 16_000;
 
@@ -40,6 +42,7 @@ pub struct PresencePayload {
     pub timestamps: Option<(i64, i64)>,
     /// `(label, url)` for Discord's clickable button.
     pub button: Option<(String, String)>,
+    pub display_style: DisplayStyle,
 }
 
 impl PresencePayload {
@@ -50,6 +53,7 @@ impl PresencePayload {
             || self.large_image != other.large_image
             || self.large_text != other.large_text
             || self.button != other.button
+            || self.display_style != other.display_style
         {
             return false;
         }
@@ -99,6 +103,7 @@ pub struct PresenceScheduler {
 }
 
 impl PresenceScheduler {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::with_timings(PRESENCE_DEBOUNCE_MS, PRESENCE_COOLDOWN_MS)
     }
@@ -172,6 +177,17 @@ impl PresenceScheduler {
 
     pub fn reset_sent_state(&mut self) {
         self.last_sent = None;
+    }
+
+    pub fn reset_all(&mut self) {
+        self.last_sent = None;
+        self.last_sent_at_ms = None;
+        self.pending_desired = None;
+        self.pending_since_ms = None;
+    }
+
+    pub fn set_debounce_ms(&mut self, debounce_ms: u64) {
+        self.debounce_ms = debounce_ms;
     }
 }
 
@@ -285,6 +301,21 @@ impl DiscordPresence {
         self.has_active_presence
     }
 
+    pub fn set_app_id(&mut self, app_id: String) {
+        if self.app_id != app_id {
+            self.disconnect();
+            self.app_id = app_id;
+        }
+    }
+
+    /// Fully closes the Discord IPC pipe (same effect as exiting the app),
+    /// causing Discord Desktop to remove the Rich Presence immediately.
+    pub fn disconnect(&mut self) {
+        self.reset_connection();
+        self.has_active_presence = false;
+        self.last_send_unix_secs = None;
+    }
+
     pub fn seconds_since_last_send(&self, now_unix_secs: i64) -> Option<i64> {
         self.last_send_unix_secs
             .map(|last| now_unix_secs.saturating_sub(last))
@@ -361,10 +392,16 @@ impl DiscordPresence {
             .as_mut()
             .ok_or_else(|| DiscordError::Ipc("not connected".to_string()))?;
 
+        let display_type = match payload.display_style {
+            DisplayStyle::AppName => StatusDisplayType::Name,
+            DisplayStyle::Artist => StatusDisplayType::State,
+            DisplayStyle::Track | DisplayStyle::TrackArtist => StatusDisplayType::Details,
+        };
+
         let mut activity = Activity::new()
             .name("Apple Music")
             .activity_type(ActivityType::Listening)
-            .status_display_type(StatusDisplayType::Name)
+            .status_display_type(display_type)
             .details(&payload.details)
             .state(&payload.state);
 
@@ -489,13 +526,32 @@ pub fn build_presence_payload(
     metadata: Option<&TrackMetadata>,
     fallback_start_unix_secs: i64,
     now_unix_secs: i64,
+    display_style: DisplayStyle,
+    show_button: bool,
 ) -> Option<PresencePayload> {
     if track.status != PlaybackStatus::Playing {
         return None;
     }
 
-    let details = sanitize_discord_text(&track.title, MAX_DISCORD_TEXT_LEN)?;
-    let state = sanitize_discord_text(&track.artist, MAX_DISCORD_TEXT_LEN)?;
+    let title = sanitize_discord_text(&track.title, MAX_DISCORD_TEXT_LEN)?;
+    let artist = sanitize_discord_text(&track.artist, MAX_DISCORD_TEXT_LEN)?;
+
+    let (details, state) = match display_style {
+        DisplayStyle::TrackArtist => {
+            let combined = sanitize_discord_text(
+                &format!("{} - {}", track.title.trim(), track.artist.trim()),
+                MAX_DISCORD_TEXT_LEN,
+            )?;
+            let secondary = if !track.album.trim().is_empty() {
+                sanitize_discord_text(&track.album, MAX_DISCORD_TEXT_LEN)
+                    .unwrap_or_else(|| "Apple Music".to_string())
+            } else {
+                "Apple Music".to_string()
+            };
+            (combined, secondary)
+        }
+        _ => (title, artist),
+    };
 
     let large_image = metadata.and_then(|m| m.artwork_url.clone());
     let hover_source = if !track.album.trim().is_empty() {
@@ -512,9 +568,13 @@ pub fn build_presence_payload(
         now_unix_secs,
     );
 
-    let button = metadata
-        .and_then(|m| m.track_url.as_ref())
-        .map(|url| (BUTTON_LABEL.to_string(), url.clone()));
+    let button = if show_button {
+        metadata
+            .and_then(|m| m.track_url.as_ref())
+            .map(|url| (BUTTON_LABEL.to_string(), url.clone()))
+    } else {
+        None
+    };
 
     Some(PresencePayload {
         details,
@@ -523,6 +583,7 @@ pub fn build_presence_payload(
         large_text,
         timestamps,
         button,
+        display_style,
     })
 }
 
@@ -546,6 +607,8 @@ mod tests {
         TrackMetadata {
             artwork_url: Some("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg".to_string()),
             track_url: Some("https://music.apple.com/us/album/giovane-k/1886101191".to_string()),
+            artist_url: None,
+            album_url: None,
             matched_title: "GIOVANE K".to_string(),
             matched_artist: "Visino Bianco".to_string(),
             matched_album: Some("GIOVANE K - Single".to_string()),
@@ -558,7 +621,15 @@ mod tests {
         let track = sample_track(PlaybackStatus::Playing, None);
         let meta = sample_metadata();
 
-        let payload = build_presence_payload(&track, Some(&meta), 1_000, 1_010).unwrap();
+        let payload = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
         assert_eq!(payload.details, "GIOVANE K");
         assert_eq!(payload.state, "Visino Bianco");
         assert_eq!(
@@ -574,21 +645,102 @@ mod tests {
                 "https://music.apple.com/us/album/giovane-k/1886101191".to_string()
             ))
         );
+        assert_eq!(payload.display_style, DisplayStyle::AppName);
+    }
+
+    #[test]
+    fn omits_button_when_disabled_and_tracks_display_style() {
+        let track = sample_track(PlaybackStatus::Playing, None);
+        let meta = sample_metadata();
+
+        let p_app = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            false,
+        )
+        .unwrap();
+        let p_artist = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::Artist,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(p_app.button, None);
+        assert!(!p_app.is_equivalent(&p_artist));
+    }
+
+    #[test]
+    fn builds_track_artist_display_style_payload() {
+        let track = sample_track(PlaybackStatus::Playing, None);
+        let meta = sample_metadata();
+
+        let p_track = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::Track,
+            true,
+        )
+        .unwrap();
+        let p_track_artist = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::TrackArtist,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(p_track_artist.details, "GIOVANE K - Visino Bianco");
+        assert_eq!(p_track_artist.state, "GIOVANE K - Single");
+        assert_eq!(p_track_artist.display_style, DisplayStyle::TrackArtist);
+        assert!(!p_track_artist.is_equivalent(&p_track));
+
+        let mut no_album_track = track;
+        no_album_track.album = String::new();
+        let p_fallback = build_presence_payload(
+            &no_album_track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::TrackArtist,
+            true,
+        )
+        .unwrap();
+        assert_eq!(p_fallback.state, "Apple Music");
     }
 
     #[test]
     fn returns_none_when_track_is_paused_or_stopped() {
         let meta = sample_metadata();
         assert!(
-            build_presence_payload(&sample_track(PlaybackStatus::Paused, None), Some(&meta), 0, 10)
-                .is_none()
+            build_presence_payload(
+                &sample_track(PlaybackStatus::Paused, None),
+                Some(&meta),
+                0,
+                10,
+                DisplayStyle::AppName,
+                true,
+            )
+            .is_none()
         );
         assert!(
             build_presence_payload(
                 &sample_track(PlaybackStatus::Stopped, None),
                 Some(&meta),
                 0,
-                10
+                10,
+                DisplayStyle::AppName,
+                true,
             )
             .is_none()
         );
@@ -630,9 +782,33 @@ mod tests {
         let track = sample_track(PlaybackStatus::Playing, None);
         let meta = sample_metadata();
 
-        let p1 = build_presence_payload(&track, Some(&meta), 1_000, 1_010).unwrap();
-        let p2 = build_presence_payload(&track, Some(&meta), 1_002, 1_012).unwrap();
-        let p3 = build_presence_payload(&track, Some(&meta), 1_010, 1_020).unwrap();
+        let p1 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_000,
+            1_010,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
+        let p2 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_002,
+            1_012,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
+        let p3 = build_presence_payload(
+            &track,
+            Some(&meta),
+            1_010,
+            1_020,
+            DisplayStyle::AppName,
+            true,
+        )
+        .unwrap();
 
         assert!(p1.is_equivalent(&p2));
         assert!(!p1.is_equivalent(&p3));
@@ -646,6 +822,7 @@ mod tests {
             large_text: Some("Album".to_string()),
             timestamps: Some((1_000, 1_180)),
             button: None,
+            display_style: DisplayStyle::AppName,
         }
     }
 
@@ -747,6 +924,27 @@ mod tests {
         // ...resumed at t=31s before the 2s debounce expires -> cancelled cleanly.
         sched.observe(song1, 31_000, false);
         assert_eq!(sched.poll_ready(35_000), SchedulerDecision::Idle);
+    }
+
+    #[test]
+    fn scheduler_reset_all_clears_pending_and_cooldown() {
+        let mut sched = PresenceScheduler::new();
+        let song1 = Some(named_payload("Song 1"));
+        let song2 = Some(named_payload("Song 2"));
+
+        sched.mark_sent(song1, 10_000);
+        sched.observe(song2.clone(), 11_000, false);
+        assert!(matches!(
+            sched.poll_ready(12_000),
+            SchedulerDecision::Wait { .. }
+        ));
+
+        sched.reset_all();
+        assert_eq!(sched.poll_ready(12_000), SchedulerDecision::Idle);
+
+        // After reset_all, cooldown is gone so only the 2s debounce applies.
+        sched.observe(song2.clone(), 12_000, false);
+        assert_eq!(sched.poll_ready(14_000), SchedulerDecision::Ready(&song2));
     }
 
     #[test]

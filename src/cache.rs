@@ -7,15 +7,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 const FOUND_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const NOT_FOUND_TTL_SECS: u64 = 6 * 60 * 60;
+
+/// Summary of metadata cache entries and disk footprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheStats {
+    pub entry_count: usize,
+    pub file_size_bytes: u64,
+    pub path: String,
+}
 
 /// Metadata fetched from the iTunes Search API for a track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackMetadata {
     pub artwork_url: Option<String>,
     pub track_url: Option<String>,
+    #[serde(default)]
+    pub artist_url: Option<String>,
+    #[serde(default)]
+    pub album_url: Option<String>,
     pub matched_title: String,
     pub matched_artist: String,
     pub matched_album: Option<String>,
@@ -87,6 +99,15 @@ impl MetadataCache {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        let file_size_bytes = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        CacheStats {
+            entry_count: self.entries.len(),
+            file_size_bytes,
+            path: self.path.display().to_string(),
+        }
     }
 
     /// Looks up a cached entry if it exists and has not expired.
@@ -208,6 +229,8 @@ mod tests {
         TrackMetadata {
             artwork_url: Some("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg".to_string()),
             track_url: Some("https://music.apple.com/us/album/get-lucky/123".to_string()),
+            artist_url: Some("https://music.apple.com/us/artist/daft-punk/5468295".to_string()),
+            album_url: Some("https://music.apple.com/us/album/random-access-memories/123".to_string()),
             matched_title: "Get Lucky".to_string(),
             matched_artist: "Daft Punk".to_string(),
             matched_album: Some("Random Access Memories".to_string()),

@@ -11,6 +11,9 @@ config.local.toml
 # Local cache
 .cache/
 
+# Frontend dependencies (compiled ui/dist/ is embedded in the Rust binary)
+ui/node_modules/
+
 # OS & editor files
 Thumbs.db
 .DS_Store
