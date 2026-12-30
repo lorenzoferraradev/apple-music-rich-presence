@@ -168,12 +168,11 @@ export default function App() {
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
       {/*
         Custom Frameless Titlebar (fixed-size non-resizable window)
-        Outer Win11 DWMWCP_ROUND radius x = 8px, header height = 40px (5 × 8)
-        Uniform padding y = 4px (0.5 × 8) => inner items = 32px × 32px (4 × 8)
-        Concentric inner radius x - y = 8px - 4px = 4px (0.5 × 8)
-        Uses inset shadow hairline instead of border-b so top/bottom spacing stay equal (4px / 4px)
+        Outer Win11 DWMWCP_ROUND radius x = 8px, total header height = 40px (3pt + 32 + 4pb + 1border)
+        1px tao Win11 top_inset + 3px pt = 4px visual top; 4px pb above border-b; 4px left/right
+        Concentric inner radius x - y = 8px - 4px = 4px; 2px gap between Minimize and Close
       */}
-      <header className="relative flex h-[40px] shrink-0 items-center justify-between bg-surface-secondary p-[4px] shadow-[inset_0_-1px_0_var(--border)] select-none">
+      <header className="relative flex h-[40px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-[4px] pt-[3px] pb-[4px] select-none">
         {/* Draggable brand/title region */}
         <div
           className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
@@ -192,7 +191,7 @@ export default function App() {
 
         {/* HeroUI v3 Window Controls (Minimize + Close, no Maximize) */}
         <div
-          className="relative z-10 flex items-center gap-[4px]"
+          className="relative z-10 flex items-center gap-[2px]"
           onMouseDown={(event) => event.stopPropagation()}
         >
           <Button
