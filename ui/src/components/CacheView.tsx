@@ -49,8 +49,8 @@ export function CacheView({
         </div>
       </div>
 
-      <div className="flex w-full flex-col gap-[12px]">
-        <div className="flex w-full items-center justify-between px-[16px]">
+      <div className="flex w-full flex-col gap-[12px] px-[16px]">
+        <div className="flex w-full items-center justify-between">
           <Button size="sm" variant="secondary" onPress={onOpenCacheFolder}>
             <FolderOpen className="size-3.5" />
             Open Cache Folder
