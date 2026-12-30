@@ -44,7 +44,6 @@ export interface UiSnapshot {
   discord_status_label: string;
   sync_status: string;
   cache: CacheStats;
-  logs: string[];
 }
 
 export type UiAction =

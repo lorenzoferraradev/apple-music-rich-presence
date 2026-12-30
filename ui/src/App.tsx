@@ -1,5 +1,5 @@
-import { Button, Chip, Surface, Switch } from "@heroui/react";
-import { Disc3, Minus, Moon, Music2, ScrollText, Settings2, Sun, X } from "lucide-react";
+import { Button, Chip } from "@heroui/react";
+import { Database, Disc3, Minus, Moon, Music2, Settings2, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -10,11 +10,11 @@ import {
   type ThemeMode,
   type UiSnapshot,
 } from "./bridge";
-import { CacheLogsView } from "./components/CacheLogsView";
+import { CacheView } from "./components/CacheView";
 import { NowPlayingView } from "./components/NowPlayingView";
 import { SettingsView } from "./components/SettingsView";
 
-type ActiveView = "now-playing" | "settings" | "cache-logs";
+type ActiveView = "now-playing" | "settings" | "cache";
 
 interface ToastState {
   message: string;
@@ -150,33 +150,10 @@ export default function App() {
     showToast(`Debounce set to ${debounce_secs}s`);
   };
 
-  const handleCopyLogs = (text: string) => {
-    const content = text || "";
-    const fallbackCopy = () => {
-      const ta = document.createElement("textarea");
-      ta.value = content;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      showToast("Logs copied to clipboard");
-    };
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(content).then(
-        () => showToast("Logs copied to clipboard"),
-        fallbackCopy
-      );
-    } else {
-      fallbackCopy();
-    }
-  };
-
-  const enabled = snapshot?.settings.enabled ?? true;
-
   const navItems: { id: ActiveView; label: string; icon: typeof Music2 }[] = [
     { id: "now-playing", label: "Now Playing", icon: Disc3 },
     { id: "settings", label: "Settings", icon: Settings2 },
-    { id: "cache-logs", label: "Cache & Logs", icon: ScrollText },
+    { id: "cache", label: "Cache", icon: Database },
   ];
 
   const handleTitlebarDrag = (event: MouseEvent<HTMLDivElement>) => {
@@ -277,27 +254,6 @@ export default function App() {
               );
             })}
           </nav>
-
-          <div className="flex flex-col gap-3">
-            <Surface
-              className="flex items-center justify-between rounded-xl border border-border px-3 py-2.5"
-              variant="default"
-            >
-              <span className="text-xs font-semibold text-foreground">Rich Presence</span>
-              <Switch
-                aria-label="Enable Rich Presence"
-                isSelected={enabled}
-                size="sm"
-                onChange={handleSetEnabled}
-              >
-                <Switch.Content>
-                  <Switch.Control>
-                    <Switch.Thumb />
-                  </Switch.Control>
-                </Switch.Content>
-              </Switch>
-            </Surface>
-          </div>
         </aside>
 
         {/* Main Content */}
@@ -328,13 +284,12 @@ export default function App() {
               onSetTheme={handleSetTheme}
             />
           ) : (
-            <CacheLogsView
+            <CacheView
               snapshot={snapshot}
               onClearCache={() => {
                 sendBridgeAction({ action: "clear_cache" });
                 showToast("Metadata cache cleared");
               }}
-              onCopyLogs={handleCopyLogs}
               onOpenCacheFolder={() => sendBridgeAction({ action: "open_cache_folder" })}
             />
           )}

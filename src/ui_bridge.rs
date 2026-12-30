@@ -23,7 +23,6 @@ use crate::tray::WorkerCommand;
 
 pub const GUI_PORT_ENV: &str = "AMRP_GUI_PORT";
 pub const GUI_TOKEN_ENV: &str = "AMRP_GUI_TOKEN";
-const MAX_LOG_LINES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiTrackSnapshot {
@@ -55,15 +54,6 @@ pub struct UiSnapshot {
     pub discord_status_label: String,
     pub sync_status: String,
     pub cache: CacheStats,
-    pub logs: Vec<String>,
-}
-
-pub fn push_log(logs: &mut Vec<String>, line: String) {
-    if logs.len() >= MAX_LOG_LINES {
-        let excess = logs.len() + 1 - MAX_LOG_LINES;
-        logs.drain(0..excess);
-    }
-    logs.push(line);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,7 +481,6 @@ mod tests {
                 file_size_bytes: 2048,
                 path: r"C:\cache\itunes_cache.json".to_string(),
             },
-            logs: vec!["started".to_string()],
         }
     }
 
@@ -515,17 +504,6 @@ mod tests {
         let err_resp = invalid.request(UiAction::GetState).unwrap();
         assert!(!err_resp.ok);
         assert_eq!(err_resp.error.as_deref(), Some("unauthorized"));
-    }
-
-    #[test]
-    fn push_log_keeps_only_latest_lines() {
-        let mut logs = Vec::new();
-        for i in 0..(MAX_LOG_LINES + 15) {
-            push_log(&mut logs, format!("line {i}"));
-        }
-        assert_eq!(logs.len(), MAX_LOG_LINES);
-        assert_eq!(logs.first().unwrap(), "line 15");
-        assert_eq!(logs.last().unwrap(), &format!("line {}", MAX_LOG_LINES + 14));
     }
 
     #[test]

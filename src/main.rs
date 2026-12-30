@@ -7,6 +7,7 @@ mod discord;
 mod gui;
 mod instance;
 mod itunes;
+mod logger;
 mod media;
 mod tray;
 mod ui_bridge;
@@ -26,9 +27,10 @@ use discord::{
 };
 use instance::SingleInstanceGuard;
 use itunes::{ItunesClient, LookupOutcome};
+use logger::FileLogger;
 use media::{PlaybackStatus, SmtcReader, TrackInfo, format_mm_ss};
 use tray::{TrayNotifier, TrayStatusUpdate, WorkerCommand, format_tooltip};
-use ui_bridge::{UiBridgeServer, UiSnapshot, UiTrackSnapshot, push_log};
+use ui_bridge::{UiBridgeServer, UiSnapshot, UiTrackSnapshot};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -172,7 +174,6 @@ fn main() -> ExitCode {
             file_size_bytes: 0,
             path: cache_path.display().to_string(),
         },
-        logs: vec!["Daemon started".to_string()],
     };
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
@@ -215,18 +216,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn emit_log(ui_state: Option<&Arc<Mutex<UiSnapshot>>>, line: String, is_err: bool) {
+fn emit_log(logger: &mut FileLogger, line: String, is_err: bool) {
     if is_err {
         eprintln!("{line}");
     } else {
         println!("{line}");
     }
-
-    if let Some(state) = ui_state
-        && let Ok(mut snap) = state.lock()
-    {
-        push_log(&mut snap.logs, line);
-    }
+    logger.log(&line);
 }
 
 fn run_worker_loop(
@@ -237,11 +233,15 @@ fn run_worker_loop(
     notifier: Option<TrayNotifier>,
     ui_state: Option<Arc<Mutex<UiSnapshot>>>,
 ) -> ExitCode {
+    let logs_dir = config::cache_directory(&MetadataCache::default_path()).join("logs");
+    let mut logger = FileLogger::new(logs_dir);
+    emit_log(&mut logger, "Daemon started".to_string(), false);
+
     let mut itunes = match ItunesClient::new() {
         Ok(client) => client,
         Err(err) => {
             emit_log(
-                ui_state.as_ref(),
+                &mut logger,
                 format!("Failed to initialize iTunes API client: {err}"),
                 true,
             );
@@ -258,7 +258,7 @@ fn run_worker_loop(
         }
     };
     emit_log(
-        ui_state.as_ref(),
+        &mut logger,
         format!("Metadata cache: {}", itunes.cache_path().display()),
         false,
     );
@@ -267,7 +267,7 @@ fn run_worker_loop(
         Ok(reader) => reader,
         Err(err) => {
             emit_log(
-                ui_state.as_ref(),
+                &mut logger,
                 format!("Failed to initialize Windows SMTC reader: {err}"),
                 true,
             );
@@ -291,7 +291,7 @@ fn run_worker_loop(
     if settings.enabled {
         match discord.try_connect() {
             Ok(()) => emit_log(
-                ui_state.as_ref(),
+                &mut logger,
                 format!(
                     "{} [IPC] Connected to Discord IPC.",
                     log_prefix(app_started_at, now_unix_secs())
@@ -299,7 +299,7 @@ fn run_worker_loop(
                 false,
             ),
             Err(err) => emit_log(
-                ui_state.as_ref(),
+                &mut logger,
                 format!(
                     "{} [IPC] Discord Desktop not detected yet ({err}); will retry automatically.",
                     log_prefix(app_started_at, now_unix_secs())
@@ -309,7 +309,7 @@ fn run_worker_loop(
         }
     } else {
         emit_log(
-            ui_state.as_ref(),
+            &mut logger,
             format!(
                 "{} [IPC] Rich Presence disabled; staying disconnected from Discord.",
                 log_prefix(app_started_at, now_unix_secs())
@@ -319,7 +319,7 @@ fn run_worker_loop(
     }
 
     emit_log(
-        ui_state.as_ref(),
+        &mut logger,
         format!(
             "{} Watching Apple Music via Windows SMTC (Ctrl+C to stop)...",
             log_prefix(app_started_at, now_unix_secs())
@@ -387,7 +387,7 @@ fn run_worker_loop(
                 if last_state.as_ref() != Some(&current_state) {
                     print_track(&track, last_lookup.as_ref());
                     emit_log(
-                        ui_state.as_ref(),
+                        &mut logger,
                         format!("{prefix} [SMTC] {status}: {title} — {artist}"),
                         false,
                     );
@@ -398,7 +398,7 @@ fn run_worker_loop(
                     if debug {
                         match current_timeline_key {
                             Some((pos, dur, updated)) => emit_log(
-                                ui_state.as_ref(),
+                                &mut logger,
                                 format!(
                                     "{prefix} [SMTC] timeline changed: {} / {} (updated={updated:?})",
                                     format_mm_ss(pos),
@@ -407,7 +407,7 @@ fn run_worker_loop(
                                 false,
                             ),
                             None => emit_log(
-                                ui_state.as_ref(),
+                                &mut logger,
                                 format!("{prefix} [SMTC] timeline changed: unavailable"),
                                 false,
                             ),
@@ -505,7 +505,7 @@ fn run_worker_loop(
             Ok(None) => {
                 if !announced_idle {
                     emit_log(
-                        ui_state.as_ref(),
+                        &mut logger,
                         format!("{prefix} No active Apple Music playback detected."),
                         false,
                     );
@@ -529,7 +529,7 @@ fn run_worker_loop(
             }
             Err(err) => {
                 emit_log(
-                    ui_state.as_ref(),
+                    &mut logger,
                     format!("{prefix} [SMTC ERR] read error: {err}"),
                     true,
                 );
@@ -570,7 +570,7 @@ fn run_worker_loop(
                 let key = format!("{reason}:{label}");
                 if wait_logged_key.as_deref() != Some(key.as_str()) {
                     emit_log(
-                        ui_state.as_ref(),
+                        &mut logger,
                         format!("{prefix} [IPC WAIT] {reason} (~{wait_secs}s left) for \"{label}\""),
                         false,
                     );
@@ -585,7 +585,7 @@ fn run_worker_loop(
                     .map(|s| format!("{s}s"))
                     .unwrap_or_else(|| "never".to_string());
                 emit_log(
-                    ui_state.as_ref(),
+                    &mut logger,
                     format!(
                         "{prefix} [IPC ->] SET_ACTIVITY (since_last={since_last}) details=\"{}\" state=\"{}\"",
                         payload.details, payload.state
@@ -595,7 +595,7 @@ fn run_worker_loop(
                 match discord.set_presence(&payload) {
                     Ok(reply) => {
                         let line = format_ipc_reply(&prefix, "OK", &reply, debug);
-                        emit_log(ui_state.as_ref(), line, false);
+                        emit_log(&mut logger, line, false);
                         scheduler.mark_sent(Some(payload), now_ms);
                         sync_status = "Synced".to_string();
                         discord_waiting_logged = false;
@@ -605,7 +605,7 @@ fn run_worker_loop(
                         sync_status = "Waiting for Discord".to_string();
                         if !discord_waiting_logged {
                             emit_log(
-                                ui_state.as_ref(),
+                                &mut logger,
                                 format!("{prefix} [IPC ERR] SET_ACTIVITY failed: {err}"),
                                 true,
                             );
@@ -622,22 +622,22 @@ fn run_worker_loop(
                         .map(|s| format!("{s}s"))
                         .unwrap_or_else(|| "never".to_string());
                     emit_log(
-                        ui_state.as_ref(),
+                        &mut logger,
                         format!("{prefix} [IPC ->] CLEAR_ACTIVITY (since_last={since_last})"),
                         false,
                     );
                     match discord.clear_presence() {
                         Ok(Some(reply)) => {
                             let line = format_ipc_reply(&prefix, "CLEAR OK", &reply, debug);
-                            emit_log(ui_state.as_ref(), line, false);
+                            emit_log(&mut logger, line, false);
                         }
                         Ok(None) => emit_log(
-                            ui_state.as_ref(),
+                            &mut logger,
                             format!("{prefix} [IPC <-] CLEAR skipped (not active)"),
                             false,
                         ),
                         Err(err) => emit_log(
-                            ui_state.as_ref(),
+                            &mut logger,
                             format!("{prefix} [IPC ERR] CLEAR_ACTIVITY failed: {err}"),
                             true,
                         ),
@@ -677,10 +677,10 @@ fn run_worker_loop(
                     &mut last_lookup,
                     &mut scheduler,
                     &mut wait_logged_key,
-                    ui_state.as_ref(),
+                    &mut logger,
                 ) {
                     emit_log(
-                        ui_state.as_ref(),
+                        &mut logger,
                         format!(
                             "{} Shutting down cleanly...",
                             log_prefix(app_started_at, now_unix_secs())
@@ -738,7 +738,7 @@ fn run_worker_loop(
                     &mut last_lookup,
                     &mut scheduler,
                     &mut wait_logged_key,
-                    ui_state.as_ref(),
+                    &mut logger,
                 ) {
                     break;
                 }
@@ -754,7 +754,7 @@ fn run_worker_loop(
                         &mut last_lookup,
                         &mut scheduler,
                         &mut wait_logged_key,
-                        ui_state.as_ref(),
+                        &mut logger,
                     ) {
                         return ExitCode::SUCCESS;
                     }
@@ -766,7 +766,7 @@ fn run_worker_loop(
     }
 
     emit_log(
-        ui_state.as_ref(),
+        &mut logger,
         format!(
             "{} Shutting down cleanly...",
             log_prefix(app_started_at, now_unix_secs())
@@ -788,7 +788,7 @@ fn handle_worker_command(
     last_lookup: &mut Option<LookupOutcome>,
     scheduler: &mut PresenceScheduler,
     wait_logged_key: &mut Option<String>,
-    ui_state: Option<&Arc<Mutex<UiSnapshot>>>,
+    logger: &mut FileLogger,
 ) -> bool {
     let mut persist = false;
 
@@ -799,15 +799,15 @@ fn handle_worker_command(
             *wait_logged_key = None;
             scheduler.reset_all();
             if enabled {
-                emit_log(ui_state, format!("{prefix} [UI] Rich Presence enabled."), false);
+                emit_log(logger, format!("{prefix} [UI] Rich Presence enabled."), false);
                 match discord.try_connect() {
                     Ok(()) => emit_log(
-                        ui_state,
+                        logger,
                         format!("{prefix} [IPC] Reconnected to Discord IPC."),
                         false,
                     ),
                     Err(err) => emit_log(
-                        ui_state,
+                        logger,
                         format!(
                             "{prefix} [IPC] Discord not running yet; will retry automatically ({err})."
                         ),
@@ -817,7 +817,7 @@ fn handle_worker_command(
             } else {
                 discord.disconnect();
                 emit_log(
-                    ui_state,
+                    logger,
                     format!("{prefix} [UI] Rich Presence disabled (disconnected from Discord IPC)."),
                     false,
                 );
@@ -826,7 +826,7 @@ fn handle_worker_command(
         WorkerCommand::SetTheme(theme) => {
             settings.theme = theme;
             persist = true;
-            emit_log(ui_state, format!("{prefix} [UI] Theme set to {theme:?}."), false);
+            emit_log(logger, format!("{prefix} [UI] Theme set to {theme:?}."), false);
         }
         WorkerCommand::SetDisplayStyle(display_style) => {
             settings.display_style = display_style;
@@ -834,7 +834,7 @@ fn handle_worker_command(
             scheduler.reset_sent_state();
             *wait_logged_key = None;
             emit_log(
-                ui_state,
+                logger,
                 format!("{prefix} [UI] Discord display style set to {display_style:?}."),
                 false,
             );
@@ -845,7 +845,7 @@ fn handle_worker_command(
             scheduler.reset_sent_state();
             *wait_logged_key = None;
             emit_log(
-                ui_state,
+                logger,
                 format!("{prefix} [UI] Show Apple Music button: {show_button}."),
                 false,
             );
@@ -855,7 +855,7 @@ fn handle_worker_command(
             persist = true;
             scheduler.set_debounce_ms(secs * 1_000);
             emit_log(
-                ui_state,
+                logger,
                 format!("{prefix} [UI] Skip debounce set to {secs}s."),
                 false,
             );
@@ -868,7 +868,7 @@ fn handle_worker_command(
             scheduler.reset_sent_state();
             *wait_logged_key = None;
             emit_log(
-                ui_state,
+                logger,
                 format!("{prefix} [UI] Discord Application ID updated ({effective})."),
                 false,
             );
@@ -876,12 +876,12 @@ fn handle_worker_command(
         WorkerCommand::ClearCache => {
             match itunes.clear_cache() {
                 Ok(()) => emit_log(
-                    ui_state,
+                    logger,
                     format!("{prefix} [UI] Metadata cache cleared."),
                     false,
                 ),
                 Err(err) => emit_log(
-                    ui_state,
+                    logger,
                     format!("{prefix} [UI ERR] failed to clear cache: {err}"),
                     true,
                 ),
@@ -892,14 +892,14 @@ fn handle_worker_command(
             *wait_logged_key = None;
         }
         WorkerCommand::Shutdown => {
-            emit_log(ui_state, format!("{prefix} [TRAY] Quit requested."), false);
+            emit_log(logger, format!("{prefix} [TRAY] Quit requested."), false);
             return false;
         }
     }
 
     if persist && let Err(err) = settings.save() {
         emit_log(
-            ui_state,
+            logger,
             format!("{prefix} [CFG ERR] failed to save settings: {err}"),
             true,
         );
