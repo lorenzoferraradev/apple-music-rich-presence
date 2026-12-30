@@ -1,4 +1,4 @@
-import { Button, Card, Chip, ProgressBar, Surface } from "@heroui/react";
+import { Button, Card, Chip, ProgressBar } from "@heroui/react";
 import { ExternalLink, Music2 } from "lucide-react";
 import type { UiSnapshot } from "../bridge";
 
@@ -20,9 +20,6 @@ function formatMmSs(secs: number | null | undefined): string {
 
 export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlayingViewProps) {
   const track = snapshot?.track ?? null;
-  const enabled = snapshot?.settings.enabled ?? true;
-  const displayStyle = snapshot?.settings.display_style ?? "app_name";
-  const showButton = snapshot?.settings.show_button ?? true;
 
   let duration: number | null = track?.duration_secs ?? null;
   let position: number | null = track?.position_secs ?? null;
@@ -53,166 +50,134 @@ export function NowPlayingView({ snapshot, nowSecs, onOpenExternalUrl }: NowPlay
       : "warning"
     : "default";
 
-  const styleHeaderLabel = track
-    ? displayStyle === "artist"
-      ? track.artist
-      : displayStyle === "track"
-        ? track.title
-        : "Apple Music"
-    : "Apple Music";
-
-  const discordPreviewStatus = !track
-    ? "Inactive"
-    : !enabled
-      ? "Disabled"
-      : track.is_playing
-        ? snapshot?.sync_status || "Active"
-        : "Cleared on Pause";
+  const artistAlbumText = track
+    ? track.album
+      ? `${track.artist} — ${track.album}`
+      : track.artist
+    : "Open Apple Music and play a track";
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between gap-3">
+    <div className="flex flex-col gap-[24px]">
+      <div className="flex items-center justify-between gap-[16px]">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground">Now Playing</h1>
-          <p className="text-xs text-muted">Live playback synced from Windows SMTC</p>
+          <h1 className="text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
+            Now Playing
+          </h1>
+          <p className="text-[12px] leading-[16px] text-muted">
+            Live playback synced from Windows SMTC
+          </p>
         </div>
-        <Chip color={snapshot?.discord_connected ? "success" : "default"} size="sm" variant="soft">
-          <Chip.Label>{snapshot?.sync_status || "Ready"}</Chip.Label>
+        <Chip
+          className="h-[24px] rounded-[8px] px-[8px]"
+          color={snapshot?.discord_connected ? "success" : "default"}
+          size="sm"
+          variant="soft"
+        >
+          <Chip.Label className="text-[12px] leading-[16px]">
+            {snapshot?.sync_status || "Ready"}
+          </Chip.Label>
         </Chip>
       </div>
 
-      {/* Hero Now Playing Card */}
-      <Card className="relative overflow-hidden border border-border p-0 shadow-surface">
+      {/*
+        2:1 Now Playing Card (2l × l, 8px grid, concentric corners)
+        Outer radius x = 28px (3.5 × 8)
+        Inner padding y = 16px (2 × 8) on all sides of both l × l halves
+        Inner radius x - y = 12px (1.5 × 8) on Album Cover and Apple Music button
+      */}
+      <Card className="relative w-full max-w-[640px] gap-0 overflow-hidden rounded-[28px] p-0 shadow-surface">
         {track?.artwork_url ? (
           <div
-            className="pointer-events-none absolute -inset-6 bg-cover bg-center opacity-40 blur-2xl saturate-125 transition-all duration-500"
+            className="pointer-events-none absolute -inset-[24px] bg-cover bg-center opacity-35 blur-2xl saturate-125 transition-all duration-500"
             style={{ backgroundImage: `url("${track.artwork_url}")` }}
           />
         ) : null}
         <div className="hero-backdrop-overlay pointer-events-none absolute inset-0" />
 
-        <Card.Content className="relative z-10 flex flex-row items-center gap-5 p-5">
-          <div className="flex size-36 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-surface-secondary shadow-md">
-            {track?.artwork_url ? (
-              <img
-                alt="Album artwork"
-                className="size-full object-cover"
-                src={track.artwork_url}
-              />
-            ) : (
-              <Music2 className="size-12 text-muted" />
-            )}
-          </div>
-
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <div className="mb-0.5 flex flex-wrap items-center gap-2">
-              <Chip color={playbackColor} size="sm" variant="soft">
-                <Chip.Label>{playbackLabel}</Chip.Label>
-              </Chip>
-              <Chip size="sm" variant="secondary">
-                <Chip.Label>{track?.metadata_source || "SMTC"}</Chip.Label>
-              </Chip>
-            </div>
-
-            <div className="truncate text-2xl font-bold tracking-tight text-foreground">
-              {track?.title || "No active playback"}
-            </div>
-            <div className="truncate text-sm font-semibold text-muted">
-              {track?.artist || "Open Apple Music and play a track"}
-            </div>
-            {track?.album ? (
-              <div className="truncate text-xs text-muted opacity-80">{track.album}</div>
-            ) : null}
-
-            <div className="mt-2 flex flex-col gap-1.5">
-              <ProgressBar
-                aria-label="Track playback progress"
-                color="accent"
-                size="sm"
-                value={progressPct}
-              >
-                <ProgressBar.Track className="h-1.5 bg-default/70">
-                  <ProgressBar.Fill />
-                </ProgressBar.Track>
-              </ProgressBar>
-              <div className="flex justify-between text-[11px] font-medium text-muted tabular-nums">
-                <span>{duration && position !== null ? formatMmSs(position) : "--:--"}</span>
-                <span>{duration ? formatMmSs(duration) : "--:--"}</span>
-              </div>
-            </div>
-
-            <div className="mt-2 flex items-center gap-2">
-              <Button
-                isDisabled={!track?.track_url}
-                size="sm"
-                variant="primary"
-                onPress={() => {
-                  if (track?.track_url) onOpenExternalUrl(track.track_url);
-                }}
-              >
-                <ExternalLink className="size-3.5" />
-                Open in Apple Music
-              </Button>
+        <Card.Content className="relative z-10 grid grid-cols-2 gap-0 p-0">
+          {/* Left l × l half: Album Cover */}
+          <div className="p-[16px]">
+            <div className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] bg-surface-secondary shadow-md">
+              {track?.artwork_url ? (
+                <img
+                  alt="Album artwork"
+                  className="size-full object-cover"
+                  src={track.artwork_url}
+                />
+              ) : (
+                <Music2 className="size-[48px] text-muted" />
+              )}
             </div>
           </div>
-        </Card.Content>
-      </Card>
 
-      {/* Discord Rich Presence Preview Card */}
-      <Card className="border border-border shadow-surface">
-        <Card.Header className="flex flex-row items-center justify-between gap-2 pb-1">
-          <div>
-            <Card.Title className="text-xs font-bold tracking-wider text-muted uppercase">
-              Discord Preview
-            </Card.Title>
-            <Card.Description className="text-xs text-muted">
-              How your activity card appears on your Discord profile
-            </Card.Description>
-          </div>
-          <Chip className="discord-pill" size="sm" variant="soft">
-            <Chip.Label>{discordPreviewStatus}</Chip.Label>
-          </Chip>
-        </Card.Header>
-        <Card.Content>
-          <Surface
-            className="flex flex-col gap-3 rounded-xl border border-border p-4"
-            variant="secondary"
-          >
-            <div className="text-xs font-bold text-foreground">
-              Listening to {styleHeaderLabel}
-            </div>
-            <div className="flex items-center gap-3.5">
-              <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-surface">
-                {track?.artwork_url ? (
-                  <img
-                    alt="Discord preview cover"
-                    className="size-full object-cover"
-                    src={track.artwork_url}
-                  />
-                ) : (
-                  <Music2 className="size-6 text-muted" />
-                )}
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div className="truncate text-sm font-bold text-foreground">
-                  {track?.title || "Nothing playing"}
-                </div>
-                <div className="truncate text-xs text-muted">
-                  {track?.artist || "Start a song to share your status"}
-                </div>
-                {track ? (
-                  <div className="truncate text-xs text-muted opacity-80">
-                    {track.album || "Apple Music"}
-                  </div>
-                ) : null}
-              </div>
-              {showButton && track?.track_url ? (
-                <Chip className="discord-pill shrink-0" size="sm" variant="soft">
-                  <Chip.Label>Listen on Apple Music</Chip.Label>
+          {/* Right l × l half: Track info, status, progress, Apple Music button */}
+          <div className="flex min-w-0 flex-col justify-between p-[16px]">
+            <div className="flex min-w-0 flex-col gap-[8px]">
+              <h2 className="line-clamp-2 text-[24px] leading-[32px] font-bold tracking-tight text-foreground">
+                {track?.title || "No active playback"}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <Chip
+                  className="h-[24px] rounded-[8px] px-[8px]"
+                  color={playbackColor}
+                  size="sm"
+                  variant="soft"
+                >
+                  <Chip.Label className="text-[12px] leading-[16px] font-semibold">
+                    {playbackLabel}
+                  </Chip.Label>
                 </Chip>
-              ) : null}
+                <Chip
+                  className="h-[24px] rounded-[8px] px-[8px]"
+                  size="sm"
+                  variant="secondary"
+                >
+                  <Chip.Label className="text-[12px] leading-[16px]">
+                    {track?.metadata_source || "SMTC"}
+                  </Chip.Label>
+                </Chip>
+              </div>
+
+              <p className="line-clamp-2 text-[16px] leading-[24px] font-medium text-muted">
+                {artistAlbumText}
+              </p>
             </div>
-          </Surface>
+
+            <div className="mt-auto flex flex-col gap-[16px]">
+              <div className="flex flex-col gap-[8px]">
+                <ProgressBar
+                  aria-label="Track playback progress"
+                  color="accent"
+                  size="sm"
+                  value={progressPct}
+                >
+                  <ProgressBar.Track className="h-[4px] rounded-full bg-default/70">
+                    <ProgressBar.Fill />
+                  </ProgressBar.Track>
+                </ProgressBar>
+                <div className="flex justify-between text-[12px] leading-[16px] font-medium text-muted tabular-nums">
+                  <span>{duration && position !== null ? formatMmSs(position) : "--:--"}</span>
+                  <span>{duration ? formatMmSs(duration) : "--:--"}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  className="h-[32px] gap-[8px] rounded-[12px] px-[16px] text-[12px] leading-[16px] font-semibold"
+                  isDisabled={!track?.track_url}
+                  size="sm"
+                  variant="primary"
+                  onPress={() => {
+                    if (track?.track_url) onOpenExternalUrl(track.track_url);
+                  }}
+                >
+                  <ExternalLink className="size-[16px]" />
+                  Apple Music
+                </Button>
+              </div>
+            </div>
+          </div>
         </Card.Content>
       </Card>
     </div>
