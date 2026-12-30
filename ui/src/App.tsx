@@ -1,6 +1,7 @@
 import { Button, Chip, Surface, Switch } from "@heroui/react";
 import { Disc3, Minus, Moon, Music2, ScrollText, Settings2, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   sendBridgeAction,
   subscribeBridge,
@@ -55,7 +56,14 @@ export default function App() {
       }
       if (resp.snapshot) {
         setSnapshot(resp.snapshot);
-        applyRootTheme(resp.snapshot.settings.theme === "light" ? "light" : "dark");
+        const nextTheme: ThemeMode =
+          resp.snapshot.settings.theme === "light" ? "light" : "dark";
+        if (
+          !document.documentElement.classList.contains("theme-transitioning") &&
+          document.documentElement.dataset.theme !== nextTheme
+        ) {
+          applyRootTheme(nextTheme);
+        }
       }
     });
     const unsubscribeNotice = subscribeGuiNotice((notice) => {
@@ -82,8 +90,34 @@ export default function App() {
   }, [applyRootTheme, showToast]);
 
   const handleSetTheme = (theme: ThemeMode) => {
-    applyRootTheme(theme);
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, theme } } : prev
+    );
     sendBridgeAction({ action: "set_theme", theme });
+
+    if (document.documentElement.dataset.theme === theme) {
+      return;
+    }
+
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (updateCallback: () => void) => { finished: Promise<void> };
+    };
+
+    if (!prefersReducedMotion && typeof doc.startViewTransition === "function") {
+      const root = document.documentElement;
+      root.classList.add("theme-transitioning");
+      const transition = doc.startViewTransition(() => {
+        flushSync(() => {
+          applyRootTheme(theme);
+        });
+      });
+      transition.finished.finally(() => {
+        root.classList.remove("theme-transitioning");
+      });
+    } else {
+      applyRootTheme(theme);
+    }
   };
 
   const handleSetEnabled = (enabled: boolean) => {
