@@ -167,9 +167,9 @@ export default function App() {
         Custom Frameless Titlebar (fixed-size non-resizable window)
         Total header height = 48px (7pt + 32 + 8pb + 1border); window = 904 × 400 (48 + 16 + 320 + 16)
         Right 32px buttons: 8px top (1 inset + 7pt), 8px bottom, 8px right, 4px gap
-        Left 16px icon: 16px top (1 inset + 7pt + 8), 16px bottom (8 + 8pb), 16px left
+        Left 24px icon: 12px top (1 inset + 7pt + 4), 12px bottom (4 + 8pb), 12px left
       */}
-      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary pt-[7px] pr-[8px] pb-[8px] pl-[16px] select-none">
+      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary pt-[7px] pr-[8px] pb-[8px] pl-[12px] select-none">
         {/* Draggable brand/title region */}
         <div
           className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
@@ -177,7 +177,7 @@ export default function App() {
         >
           <img
             alt="Apple Music Rich Presence"
-            className="size-[16px] shrink-0 object-contain"
+            className="size-[24px] shrink-0 object-contain"
             draggable={false}
             src={appIconUrl}
           />
