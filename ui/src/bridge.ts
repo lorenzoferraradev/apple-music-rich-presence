@@ -1,6 +1,5 @@
 export type ThemeMode = "dark" | "light";
 export type DisplayStyle = "app_name" | "artist" | "track";
-export type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
 export interface UserSettings {
   enabled: boolean;
@@ -23,6 +22,8 @@ export interface UiTrackSnapshot {
   album: string;
   artwork_url: string | null;
   track_url: string | null;
+  artist_url: string | null;
+  album_url: string | null;
   metadata_source: string;
   position_secs: number | null;
   duration_secs: number | null;
@@ -58,15 +59,21 @@ export type UiAction =
   | { action: "open_cache_folder" }
   | { action: "clear_cache" }
   | { action: "open_external_url"; url: string }
+  | { action: "open_apple_music"; url: string | null }
   | { action: "window_drag" }
   | { action: "window_minimize" }
   | { action: "window_close" }
-  | { action: "window_resize"; direction: ResizeDirection };
+  | { action: "window_download_cover"; url: string; title: string; artist: string };
 
 export interface BridgeResponse {
   ok: boolean;
   error: string | null;
   snapshot: UiSnapshot | null;
+}
+
+export interface GuiNotice {
+  message: string;
+  isError: boolean;
 }
 
 declare global {
@@ -75,6 +82,7 @@ declare global {
       postMessage: (message: string) => void;
     };
     __onBridgeResponse?: (response: BridgeResponse) => void;
+    __onGuiNotice?: (notice: GuiNotice) => void;
   }
 }
 
@@ -87,6 +95,15 @@ export function subscribeBridge(handler: (response: BridgeResponse) => void): ()
   return () => {
     if (window.__onBridgeResponse === handler) {
       delete window.__onBridgeResponse;
+    }
+  };
+}
+
+export function subscribeGuiNotice(handler: (notice: GuiNotice) => void): () => void {
+  window.__onGuiNotice = handler;
+  return () => {
+    if (window.__onGuiNotice === handler) {
+      delete window.__onGuiNotice;
     }
   };
 }

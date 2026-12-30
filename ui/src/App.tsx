@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import {
   sendBridgeAction,
   subscribeBridge,
+  subscribeGuiNotice,
   type DisplayStyle,
-  type ResizeDirection,
   type ThemeMode,
   type UiSnapshot,
 } from "./bridge";
@@ -58,6 +58,9 @@ export default function App() {
         applyRootTheme(resp.snapshot.settings.theme === "light" ? "light" : "dark");
       }
     });
+    const unsubscribeNotice = subscribeGuiNotice((notice) => {
+      showToast(notice.message, notice.isError);
+    });
 
     sendBridgeAction({ action: "get_state" });
     const pollId = window.setInterval(() => {
@@ -69,6 +72,7 @@ export default function App() {
 
     return () => {
       unsubscribe();
+      unsubscribeNotice();
       window.clearInterval(pollId);
       window.clearInterval(tickId);
       if (toastTimerRef.current !== null) {
@@ -154,13 +158,6 @@ export default function App() {
     { id: "cache-logs", label: "Cache & Logs", icon: ScrollText },
   ];
 
-  const startResize = (direction: ResizeDirection) => (event: MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    sendBridgeAction({ action: "window_resize", direction });
-  };
-
   const handleTitlebarDrag = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -169,24 +166,8 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-      {/* Custom Frameless Titlebar */}
+      {/* Custom Frameless Titlebar (fixed-size non-resizable window) */}
       <header className="relative flex h-10 shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-3 select-none">
-        {/* Top resize handles (left/right/bottom are handled natively by Win32) */}
-        <div
-          aria-hidden="true"
-          className="absolute top-0 left-0 z-20 h-2 w-2 cursor-nw-resize"
-          onMouseDown={startResize("nw")}
-        />
-        <div
-          aria-hidden="true"
-          className="absolute top-0 right-2 left-2 z-20 h-1.5 cursor-n-resize"
-          onMouseDown={startResize("n")}
-        />
-        <div
-          aria-hidden="true"
-          className="absolute top-0 right-0 z-20 h-2 w-2 cursor-ne-resize"
-          onMouseDown={startResize("ne")}
-        />
 
         {/* Draggable brand/title region */}
         <div
@@ -311,7 +292,14 @@ export default function App() {
         {/* Main Content */}
         <main className="app-scroll overflow-y-auto p-[24px]">
           {activeView === "now-playing" ? (
-            <NowPlayingView nowSecs={nowSecs} snapshot={snapshot} />
+            <NowPlayingView
+              nowSecs={nowSecs}
+              snapshot={snapshot}
+              onDownloadCover={(url, title, artist) =>
+                sendBridgeAction({ action: "window_download_cover", url, title, artist })
+              }
+              onOpenAppleMusic={(url) => sendBridgeAction({ action: "open_apple_music", url })}
+            />
           ) : activeView === "settings" ? (
             <SettingsView
               snapshot={snapshot}
