@@ -274,60 +274,17 @@ fn open_folder_in_explorer(dir: &Path) {
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
-/// Generates a 32x32 RGBA Apple Music-inspired icon (rounded red gradient + white note).
+const TRAY_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_32x32.rgba");
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64x64.rgba");
+
+/// Returns the embedded 32x32 RGBA app icon for the Windows System Tray.
 pub fn generate_icon_rgba() -> (Vec<u8>, u32, u32) {
-    const SIZE: usize = 32;
-    let mut pixels = vec![0u8; SIZE * SIZE * 4];
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let idx = (y * SIZE + x) * 4;
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-
-            let half = 14.5_f32;
-            let radius = 7.0_f32;
-            let cx = (fx - 16.0).abs() - (half - radius);
-            let cy = (fy - 16.0).abs() - (half - radius);
-            let dist = (cx.max(0.0).powi(2) + cy.max(0.0).powi(2)).sqrt()
-                + cx.max(cy).min(0.0)
-                - radius;
-
-            if dist > 0.5 {
-                continue;
-            }
-
-            let alpha = ((0.5 - dist).clamp(0.0, 1.0) * 255.0) as u8;
-            let t = fy / SIZE as f32;
-            let mut r = lerp(251.0, 250.0, t);
-            let mut g = lerp(92.0, 35.0, t);
-            let mut b = lerp(116.0, 59.0, t);
-
-            let in_left_head = ((fx - 11.2) / 3.2).powi(2) + ((fy - 22.0) / 2.4).powi(2) <= 1.0;
-            let in_right_head = ((fx - 20.5) / 3.2).powi(2) + ((fy - 20.2) / 2.4).powi(2) <= 1.0;
-            let in_left_stem = (12.6..=14.6).contains(&fx) && (9.5..=22.0).contains(&fy);
-            let in_right_stem = (21.9..=23.9).contains(&fx) && (7.8..=20.2).contains(&fy);
-            let beam_y = 9.5 - (fx - 12.6) * (1.7 / 11.3);
-            let in_beam = (12.6..=23.9).contains(&fx) && (beam_y..=beam_y + 3.2).contains(&fy);
-
-            if in_left_head || in_right_head || in_left_stem || in_right_stem || in_beam {
-                r = 255.0;
-                g = 255.0;
-                b = 255.0;
-            }
-
-            pixels[idx] = r as u8;
-            pixels[idx + 1] = g as u8;
-            pixels[idx + 2] = b as u8;
-            pixels[idx + 3] = alpha;
-        }
-    }
-
-    (pixels, SIZE as u32, SIZE as u32)
+    (TRAY_ICON_RGBA.to_vec(), 32, 32)
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t.clamp(0.0, 1.0)
+/// Returns the embedded 64x64 RGBA app icon for the dashboard window and taskbar.
+pub fn generate_window_icon_rgba() -> (Vec<u8>, u32, u32) {
+    (WINDOW_ICON_RGBA.to_vec(), 64, 64)
 }
 
 #[cfg(test)]
@@ -342,6 +299,13 @@ mod tests {
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(rgba[(16 * 32 + 16) * 4 + 3] > 200);
         assert_eq!(rgba[3], 0);
+
+        let (win_rgba, win_w, win_h) = generate_window_icon_rgba();
+        assert_eq!(win_w, 64);
+        assert_eq!(win_h, 64);
+        assert_eq!(win_rgba.len(), 64 * 64 * 4);
+        assert!(win_rgba[(32 * 64 + 32) * 4 + 3] > 200);
+        assert_eq!(win_rgba[3], 0);
     }
 
     #[test]

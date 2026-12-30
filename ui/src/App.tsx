@@ -1,7 +1,8 @@
 import { Button, Chip, Tabs } from "@heroui/react";
-import { Database, Disc3, Minus, Music2, Settings2, X } from "lucide-react";
+import { Database, Disc3, Minus, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
+import appIconUrl from "./assets/app-icon.png";
 import {
   sendBridgeAction,
   subscribeBridge,
@@ -148,7 +149,7 @@ export default function App() {
     showToast(`Debounce set to ${debounce_secs}s`);
   };
 
-  const navItems: { id: ActiveView; label: string; icon: typeof Music2 }[] = [
+  const navItems: { id: ActiveView; label: string; icon: typeof Disc3 }[] = [
     { id: "now-playing", label: "Now Playing", icon: Disc3 },
     { id: "settings", label: "Settings", icon: Settings2 },
     { id: "cache", label: "Cache & Logs", icon: Database },
@@ -174,9 +175,12 @@ export default function App() {
           className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
           onMouseDown={handleTitlebarDrag}
         >
-          <div className="flex size-[16px] shrink-0 items-center justify-center rounded-[4px] bg-accent text-accent-foreground shadow-sm">
-            <Music2 className="size-[12px]" />
-          </div>
+          <img
+            alt="Apple Music Rich Presence"
+            className="size-[16px] shrink-0 object-contain"
+            draggable={false}
+            src={appIconUrl}
+          />
           <span className="truncate text-[12px] leading-[16px] font-bold tracking-tight text-foreground">
             Apple Music Rich Presence
           </span>

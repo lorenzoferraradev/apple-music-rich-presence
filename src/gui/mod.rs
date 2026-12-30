@@ -28,7 +28,7 @@ use wry::{RequestAsyncResponder, WebContext, WebViewBuilder};
 
 use crate::instance::SingleInstanceGuard;
 use crate::itunes::upgrade_artwork_url;
-use crate::tray::generate_icon_rgba;
+use crate::tray::generate_window_icon_rgba;
 use crate::ui_bridge::{UiAction, UiBridgeClient};
 
 const COVER_DOWNLOAD_SIZE_PX: u32 = 3000;
@@ -96,7 +96,7 @@ pub fn run_gui() -> Result<(), String> {
         }
     });
 
-    let (rgba, width, height) = generate_icon_rgba();
+    let (rgba, width, height) = generate_window_icon_rgba();
     let window_icon = WindowIcon::from_rgba(rgba, width, height)
         .map_err(|err| format!("failed to build window icon: {err}"))?;
 
