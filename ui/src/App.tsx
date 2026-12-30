@@ -169,10 +169,10 @@ export default function App() {
       {/*
         Custom Frameless Titlebar (fixed-size non-resizable window)
         Total header height = 48px (7pt + 32 + 8pb + 1border); window = 904 × 400 (48 + 16 + 320 + 16)
-        1px tao Win11 top_inset + 7px pt = 8px visual top; 8px pb above border-b; 8px left/right
-        4px gap between Minimize and Close; left brand icon matches text size (16px box / 12px glyph)
+        Right 32px buttons: 8px top (1 inset + 7pt), 8px bottom, 8px right, 4px gap
+        Left 16px icon: 16px top (1 inset + 7pt + 8), 16px bottom (8 + 8pb), 16px left
       */}
-      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-[8px] pt-[7px] pb-[8px] select-none">
+      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary pt-[7px] pr-[8px] pb-[8px] pl-[16px] select-none">
         {/* Draggable brand/title region */}
         <div
           className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
