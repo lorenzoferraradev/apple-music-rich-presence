@@ -261,7 +261,9 @@ export default function App() {
           className={
             activeView === "now-playing"
               ? "overflow-hidden p-[16px]"
-              : "app-scroll overflow-y-auto p-[16px]"
+              : activeView === "cache"
+                ? "overflow-hidden px-[16px] pb-[16px]"
+                : "app-scroll overflow-y-auto p-[16px]"
           }
         >
           {activeView === "now-playing" ? (
