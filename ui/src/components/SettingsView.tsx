@@ -65,7 +65,7 @@ export function SettingsView({
       </Tabs.ListContainer>
 
       <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="general">
-        <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
+        <Card className="flex h-full flex-1 flex-col border border-border py-0! shadow-surface">
           <Card.Content className="grid! flex-1 grid-rows-[1fr_auto_1fr_auto_1fr] gap-0!">
             <div className="flex w-full items-center">
               <Switch
@@ -150,7 +150,7 @@ export function SettingsView({
       </Tabs.Panel>
 
       <Tabs.Panel className="mt-0! flex min-h-0 flex-1 flex-col p-0!" id="appearance">
-        <Card className="flex h-full flex-1 flex-col border border-border shadow-surface">
+        <Card className="flex h-full flex-1 flex-col border border-border py-0! shadow-surface">
           <Card.Content className="grid! flex-1 grid-rows-[1fr_auto_1fr_auto_1fr] gap-0!">
             <div className="flex w-full items-center justify-between gap-4">
               <div className="text-sm font-semibold text-foreground">Theme</div>
