@@ -1,4 +1,4 @@
-import { Button, Chip } from "@heroui/react";
+import { Button, Chip, Tabs } from "@heroui/react";
 import { Database, Disc3, Minus, Music2, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
@@ -215,28 +215,37 @@ export default function App() {
 
       <div className="grid min-h-0 flex-1 grid-cols-[232px_1fr]">
         {/* Sidebar */}
-        <aside className="flex flex-col border-r border-border bg-surface-secondary px-3.5 py-4">
-          <nav className="flex flex-1 flex-col justify-end gap-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeView === item.id;
-              return (
-                <Button
-                  key={item.id}
-                  className={`justify-start gap-2.5 font-semibold ${
-                    isActive ? "bg-accent-soft text-accent" : "text-muted hover:text-foreground"
-                  }`}
-                  fullWidth
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => setActiveView(item.id)}
-                >
-                  <Icon className="size-4" />
-                  {item.label}
-                </Button>
-              );
-            })}
-          </nav>
+        <aside className="flex flex-col justify-end border-r border-border bg-surface-secondary px-3.5 py-4">
+          <Tabs
+            align="start"
+            className="w-full"
+            orientation="vertical"
+            selectedKey={activeView}
+            onSelectionChange={(key) => {
+              if (key === "now-playing" || key === "settings" || key === "cache") {
+                setActiveView(key);
+              }
+            }}
+          >
+            <Tabs.ListContainer className="w-full">
+              <Tabs.List aria-label="Main navigation" className="w-full">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Tabs.Tab
+                      key={item.id}
+                      className="gap-2.5 px-3 font-semibold"
+                      id={item.id}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      {item.label}
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                  );
+                })}
+              </Tabs.List>
+            </Tabs.ListContainer>
+          </Tabs>
         </aside>
 
         {/* Main Content */}
