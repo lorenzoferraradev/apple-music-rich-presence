@@ -168,18 +168,18 @@ export default function App() {
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
       {/*
         Custom Frameless Titlebar (fixed-size non-resizable window)
-        Outer Win11 DWMWCP_ROUND radius x = 8px, total header height = 40px (3pt + 32 + 4pb + 1border)
-        1px tao Win11 top_inset + 3px pt = 4px visual top; 4px pb above border-b; 4px left/right
-        Concentric inner radius x - y = 8px - 4px = 4px; 2px gap between Minimize and Close
+        Total header height = 48px (7pt + 32 + 8pb + 1border); window = 904 × 400 (48 + 16 + 320 + 16)
+        1px tao Win11 top_inset + 7px pt = 8px visual top; 8px pb above border-b; 8px left/right
+        4px gap between Minimize and Close; left brand icon matches text size (16px box / 12px glyph)
       */}
-      <header className="relative flex h-[40px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-[4px] pt-[3px] pb-[4px] select-none">
+      <header className="relative flex h-[48px] shrink-0 items-center justify-between border-b border-border bg-surface-secondary px-[8px] pt-[7px] pb-[8px] select-none">
         {/* Draggable brand/title region */}
         <div
           className="flex h-[32px] min-w-0 flex-1 items-center gap-[8px] pr-[12px]"
           onMouseDown={handleTitlebarDrag}
         >
-          <div className="flex size-[32px] shrink-0 items-center justify-center rounded-[4px] bg-accent text-accent-foreground shadow-sm">
-            <Music2 className="size-[16px]" />
+          <div className="flex size-[16px] shrink-0 items-center justify-center rounded-[4px] bg-accent text-accent-foreground shadow-sm">
+            <Music2 className="size-[12px]" />
           </div>
           <span className="truncate text-[12px] leading-[16px] font-bold tracking-tight text-foreground">
             Apple Music Rich Presence
@@ -191,7 +191,7 @@ export default function App() {
 
         {/* HeroUI v3 Window Controls (Minimize + Close, no Maximize) */}
         <div
-          className="relative z-10 flex items-center gap-[2px]"
+          className="relative z-10 flex items-center gap-[4px]"
           onMouseDown={(event) => event.stopPropagation()}
         >
           <Button
