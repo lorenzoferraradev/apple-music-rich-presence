@@ -197,7 +197,7 @@ export default function App() {
           <Button
             isIconOnly
             aria-label="Minimize window"
-            className="h-[32px] w-[32px] min-w-[32px] rounded-[4px] p-0 text-muted hover:text-foreground"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-full p-0 text-muted hover:text-foreground"
             size="sm"
             variant="ghost"
             onPress={() => sendBridgeAction({ action: "window_minimize" })}
@@ -207,7 +207,7 @@ export default function App() {
           <Button
             isIconOnly
             aria-label="Close dashboard"
-            className="h-[32px] w-[32px] min-w-[32px] rounded-[4px] p-0"
+            className="h-[32px] w-[32px] min-w-[32px] rounded-full p-0"
             size="sm"
             variant="danger-soft"
             onPress={() => sendBridgeAction({ action: "window_close" })}
